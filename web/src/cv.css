@@ -1,0 +1,34 @@
+/* CV templates: A4 sheet, always printed on white paper. Restrained typography. */
+.cv-wrap { overflow: auto; border: 1px solid var(--line); background: rgba(var(--fg-rgb), .05); padding: 28px; }
+.cv { --cc: #1b1b1f; width: 794px; min-height: 1123px; background: #fff; color: #1b1b1f; font: 12.5px/1.55 'Inter', sans-serif; padding: 52px 56px; margin: 0 auto; box-shadow: 0 20px 60px rgba(0,0,0,.35); position: relative; overflow: hidden; }
+.cv h1 { font: 400 40px/1.02 'Instrument Serif', serif; letter-spacing: -.02em; margin: 0 0 6px; }
+.cv h3 { font: 500 9.5px 'JetBrains Mono', monospace; text-transform: uppercase; letter-spacing: .18em; margin: 0 0 10px; color: var(--cc); }
+.cv p { margin: 0 0 6px; } .cv-sub { font: italic 400 18px 'Instrument Serif', serif; color: #555; } .cv-contact { font: 400 10.5px 'JetBrains Mono', monospace; color: #777; margin-top: 10px; }
+.cv-sec { margin-bottom: 22px; } .cv-entry { margin-bottom: 13px; } .cv-entry-head { display: flex; justify-content: space-between; gap: 14px; } .cv-entry-head b { font-weight: 600; } .cv-entry-head span { color: #888; font: 400 10.5px 'JetBrains Mono', monospace; text-align: right; } .cv-org { color: #666; margin-bottom: 2px; }
+.cv-skills { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 4px 28px; } .cv-skills li { display: flex; justify-content: space-between; align-items: center; gap: 8px; border-bottom: 1px solid rgba(0,0,0,.08); padding: 3px 0; } .cv-skills small { letter-spacing: 1px; color: var(--cc); font-size: 7px; } .cv-skills em { color: var(--cc); font-style: normal; }
+.cv-skills.bars { grid-template-columns: 1fr; gap: 9px; } .cv-skills.bars li { flex-direction: column; align-items: stretch; gap: 4px; border: 0; padding: 0; } .cv-skills.bars i { height: 2px; background: rgba(0,0,0,.12); display: block; } .cv-skills.bars b { display: block; height: 100%; background: var(--cc); }
+.cv-verify { margin-top: 18px; font: 400 9.5px 'JetBrains Mono', monospace; color: #777; border-top: 1px solid rgba(0,0,0,.12); padding-top: 10px; } .cv-line { font: 400 10.5px 'JetBrains Mono', monospace; margin-bottom: 4px; word-break: break-word; } .cv-inline { display: flex; flex-wrap: wrap; gap: 4px 18px; }
+/* classic */
+.cv-classic header { border-bottom: 1px solid #1b1b1f; padding-bottom: 16px; margin-bottom: 24px; } .cv-classic h1 { font-size: 46px; }
+/* sidebar */
+.cv-modern { display: grid; grid-template-columns: 240px 1fr; padding: 0; --cc: #2f5d50; } .cv-modern aside { background: #14201c; color: #e8efe9; padding: 48px 26px; } .cv-modern aside h1 { font-size: 32px; color: #fff; } .cv-modern aside h3 { color: #a9c5b5; } .cv-modern aside .cv-sub { color: #a9c5b5; margin-bottom: 26px; } .cv-modern .cv-main { padding: 48px 38px; } .cv-modern aside .cv-skills.bars i { background: rgba(255,255,255,.18); } .cv-modern aside .cv-skills.bars b { background: #b8d58a; }
+.cv-av { width: 64px; height: 64px; border: 1px solid #a9c5b5; display: grid; place-items: center; font: 400 26px 'Instrument Serif', serif; margin-bottom: 22px; color: #b8d58a; }
+/* minimal */
+.cv-minimal { --cc: #999; } .cv-minimal h1 { font-size: 54px; } .cv-minimal header { margin-bottom: 34px; } .cv-minimal h3 { color: #aaa; }
+/* swiss */
+.cv-bold { --cc: #e10600; padding: 0; font-family: 'Inter', sans-serif; } .cv-bold header { padding: 48px 56px 24px; border-bottom: 4px solid #111; } .cv-bold h1 { font: 500 44px/1 'Inter', sans-serif; letter-spacing: -.04em; } .cv-bold .cv-sub { font: 400 16px 'Inter', sans-serif; font-style: normal; }
+.cv-cols { display: grid; grid-template-columns: 1.7fr 1fr; gap: 36px; padding: 32px 56px; } .cv-bold .cv-side { border-left: 1px solid #111; padding-left: 24px; align-self: start; }
+/* editorial */
+.cv-creative { --cc: #b3321d; background: #f7f4ec; } .cv-creative h1 { font-size: 64px; } .cv-creative h1::first-line { font-style: italic; } .cv-creative header { margin-bottom: 8px; }
+.cv-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 18px 0 6px; } .cv-chips span { border: 1px solid #1b1b1f; padding: 2px 12px; border-radius: 99px; font-size: 11px; } .cv-creative .cv-sec { margin-top: 20px; }
+/* technical */
+.cv-tech { background: #0d1117; color: #c9d1d9; font-family: 'JetBrains Mono', monospace; font-size: 11px; --cc: #3dff8b; } .cv-tech h1 { font: 400 28px 'JetBrains Mono', monospace; color: #fff; letter-spacing: -.04em; } .cv-tech .cv-sub, .cv-tech .cv-org, .cv-tech .cv-contact, .cv-tech .cv-entry-head span { color: #8b949e; font-family: 'JetBrains Mono'; font-style: normal; font-size: 11px; } .cv-tech .cv-prompt { color: #3dff8b; margin-bottom: 4px; } .cv-tech h3::before { content: '## '; } .cv-tech header { margin-bottom: 24px; } .cv-tech .cv-skills li { border-color: #30363d; } .cv-tech .cv-verify { color: #8b949e; border-color: #30363d; }
+
+#print-root { display: none; }
+@media print {
+  @page { size: A4; margin: 0; }
+  html.printing body { background: #fff !important; }
+  html.printing #root { display: none !important; }
+  html.printing #print-root { display: block !important; }
+  html.printing .cv { box-shadow: none; margin: 0; width: 210mm; min-height: 297mm; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+}
