@@ -14,7 +14,7 @@ export async function api(path, { method = 'GET', body } = {}) {
   try {
     res = await fetch(BASE + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
   } catch {
-    const e = new Error('Cannot reach the server. Is the API running on port 4000?'); e.status = 0; throw e;
+    const e = new Error('Cannot reach the server. Is the API running on port 4001?'); e.status = 0; throw e;
   }
   let data = null;
   try { data = await res.json(); } catch { /* empty body */ }

@@ -28,7 +28,7 @@ npm run build             # the API serves web/dist
 
 # 4) Start
 cd ../server
-npm start                 # open http://localhost:4000
+npm start                 # open http://localhost:4001
 ```
 
 Developing the UI with hot reload: run `npm start` in `server/` and `npm run dev` in `web/` (http://localhost:5173).

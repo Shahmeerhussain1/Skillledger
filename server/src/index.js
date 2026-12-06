@@ -38,5 +38,5 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: message, code });
 });
 
-const port = process.env.PORT || 4000;
+const port = process.env.PORT || 4001;
 app.listen(port, () => console.log(`SkillLedger API listening on http://localhost:${port}`));

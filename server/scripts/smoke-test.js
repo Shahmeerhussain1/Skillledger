@@ -1,5 +1,5 @@
 // End-to-end API test.  Start the server first, then:  npm test
-const BASE = process.env.API || 'http://localhost:4000/api';
+const BASE = process.env.API || 'http://localhost:4001/api';
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? '  ✔' : '  ✘ FAIL'}  ${name}${cond ? '' : '  ' + extra}`); };
 
