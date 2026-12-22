@@ -28,7 +28,7 @@ npm run db:setup          # "npm run db:reset" wipes and rebuilds
 cd ../web && npm install && npm run build
 
 # 4) Start the API
-cd ../server && npm start # open http://localhost:4000
+cd ../server && npm start # open http://localhost:7000
 npm test                  # 49 end-to-end checks
 ```
 
