@@ -37,7 +37,7 @@ export default function Admin() {
       </div>
       <div className="card" style={{ marginTop: 18 }}>
         <h3>Audit log <span className="chip">written by a trigger</span></h3>
-        <p className="muted small">Nobody calls this from the app. PostgreSQL's <code>m_audit</code> trigger records every change automatically.</p>
+        <p className="muted small">Nobody calls this from the app. A MongoDB <b>change stream</b> listens to the database and appends every change to a capped, append-only collection.</p>
         <div style={{ overflow: 'auto' }}><table className="table"><thead><tr><th>When</th><th>Who</th><th>Action</th><th>Entity</th><th>Detail</th></tr></thead><tbody>
           {audit.map((a) => <tr key={a.audit_id}><td>{fmtDateTime(a.at)}</td><td>{a.actor || '—'}</td><td><span className="chip">{a.action}</span></td><td>{a.entity} #{a.entity_id}</td><td><code>{JSON.stringify(a.detail)}</code></td></tr>)}
         </tbody></table></div>

@@ -1,45 +1,46 @@
-# SkillLedger — verified student profiles with AI search
+# SkillLedger — verified student profiles with AI search (MongoDB edition)
 
-A student profile where every skill has **evidence, endorsements and a trust score** computed by the database.
-Recruiters find students by *meaning* ("someone who can build a mobile app"). Students get a **PDF CV (6 templates)** and a
-**portfolio website (6 designs: Editorial, Noir, Gallery, Swiss, Terminal, Monolith)**. The UI is an editorial design with **8 themes** (palette, typography and a quiet wireframe 3D form change together).
+A student profile where every skill has **evidence, endorsements and a trust score**. Recruiters find students by *meaning*
+("someone who can build a mobile app"). Students get a **PDF CV (6 templates)** and a **portfolio website (6 designs)**.
+The UI has **8 themes** and a quiet 3D form.
 
-Built for the **Advanced DBMS** course. Database: **PostgreSQL 16**. Backend: Node + Express. Frontend: React + Three.js.
+Built for the **Advanced DBMS** course. Database: **MongoDB 9** (single-node replica set). Backend: Node + Express. Frontend: React + Three.js.
+
+> This is the MongoDB rebuild of the original PostgreSQL version. Section 4 lists what changed and why.
 
 ---
 
-## 1. Run it (about 5 minutes)
+## 1. Run it
 
-You need **PostgreSQL 16+** and **Node 20+**.
+You need **MongoDB 7 or newer** (`mongod` on your PATH, or set `MONGOD_BIN`) and **Node 20+**.
+Docker alternative for step 1: run `mongod` in a container with the same flags that `scripts/db-start.js` prints.
 
 ```bash
-# 1) PostgreSQL (easiest: Docker)
-docker run -d --name sl-pg -p 5432:5432 -e POSTGRES_PASSWORD=postgres postgres:16
+cd server && npm install
 
-# 2) Backend: create the database, load schema + 100,000 demo students (about 1-2 minutes)
-cd server
-npm install
-npm run db:setup          # use "npm run db:reset" to wipe and rebuild
+# 1) Terminal A: start MongoDB as a replica set with authentication (keep it running)
+npm run db:start
 
-# 3) Frontend
-cd ../web
-npm install
-npm run build             # the API serves web/dist
+# 2) Terminal B: create roles, collections, validators, catalogue, demo accounts, 100,000 students, indexes, views (~20 s)
+npm run db:setup          # "npm run db:reset" wipes and rebuilds
 
-# 4) Start
-cd ../server
-npm start                 # open http://localhost:4001
+# 3) Frontend build (the API serves web/dist)
+cd ../web && npm install && npm run build
+
+# 4) Start the API
+cd ../server && npm start # open http://localhost:4000
+npm test                  # 49 end-to-end checks
 ```
 
-Developing the UI with hot reload: run `npm start` in `server/` and `npm run dev` in `web/` (http://localhost:5173).
+Hot reload for the UI: `npm start` in `server/` and `npm run dev` in `web/` (http://localhost:5173).
 
-**Settings** (environment variables, all optional)
+**Why a replica set?** Multi-document transactions and change streams only exist on replica sets. A one-member set is enough.
 
 | Variable | Default |
 |---|---|
-| `ADMIN_URL` (used by setup only) | `postgres://postgres:postgres@localhost:5432/postgres` |
-| `DATABASE_URL` (used by the app) | `postgres://sl_app:skillledger_app@localhost:5432/skillledger` |
+| `MONGODB_URI` | `mongodb://sl_app:skillledger_app@127.0.0.1:27017/skillledger?authSource=admin&replicaSet=rs0&directConnection=true` (an Atlas URI works too) |
 | `SEED_STUDENTS` | `100000` (use `5000` for a quick setup) |
+| `MONGO_PORT` / `MONGOD_BIN` | `27017` / `mongod` |
 | `JWT_SECRET` | dev value, change for real use |
 
 ## 2. Demo accounts (password `demo1234`)
@@ -51,40 +52,44 @@ Developing the UI with hot reload: run `npm start` in `server/` and `npm run dev
 | Teacher / endorser | teacher@skillledger.dev |
 | Admin | admin@skillledger.dev |
 
-The landing page has one-click login buttons for all four.
+## 3. Where each ADBMS concept lives
 
-## 3. Where each ADBMS concept lives (for your presentation)
+| Concept | MongoDB feature | Where to show it |
+|---|---|---|
+| Data model | one **embedded document** per student (skills, evidence, endorsements inside), references for users and shortlists | `scripts/setup.js` (`profileDoc`), `src/lib/profiles.js` |
+| Object-relational ideas | arrays, nested documents, ObjectId, `$jsonSchema` validators (enums, level 1–5, trust 0–100) | `scripts/setup.js` (`profileSchema`) |
+| Indexing | unique, compound **multikey**, partial, hashed, covered queries, `explain("executionStats")` | `scripts/setup.js` (`indexes`), **Lab → Indexing** |
+| Query optimisation | `COLLSCAN` vs `IXSCAN`, `.hint({ $natural: 1 })`, docs examined | `src/routes/lab.js` (`/lab/explain`) |
+| Transactions / ACID | `session.withTransaction`, snapshot read concern, majority write concern | `src/db.js` (`withTxn`), **Lab → Transactions** |
+| Concurrency control | document-level locking, `WriteConflict`, optimistic `rev` field | `src/lib/profiles.js` (`mutateProfile`), **Lab → Locking** |
+| MVCC / isolation | snapshot transactions vs plain reads | **Lab → MVCC** |
+| Recovery | WiredTiger journal, checkpoints, oplog, `j: true`, kill -9 demo | **Lab → Recovery**, `db/demo/recovery.md`, `npm run demo:crash` |
+| Security | custom roles, three DB users, read-only **view**, ownership rules in the API | `scripts/setup.js` (`roles`, `views`), **Lab → Security** |
+| Triggers | **change streams** to a capped, append-only `audit_log`; service hooks recompute trust, embedding, snapshot | `src/audit.js`, `src/lib/profiles.js` |
+| Temporal data | `profile_history` with `valid_from` / `valid_to` and a partial unique index | `src/lib/profiles.js`, **Dashboard → Time travel** |
+| AI search | 16-number vectors, multikey shortlist, cosine similarity in an aggregation pipeline | `src/routes/public.js` (`searchAi`) |
+| Aggregation | `$group`, `$unwind`, `$lookup` (join), `$bucket`-style histograms | `src/routes/admin.js`, `src/routes/public.js` |
 
-| Concept | Where to show it |
-|---|---|
-| **Indexing** (B-tree, covering, GIN trigram, hash, GiST) | `db/02_schema.sql`, **Lab → Indexing**, `db/demo/01_indexing_and_explain.sql` |
-| **Query optimisation** (`EXPLAIN ANALYZE`, planner choices) | **Lab → Indexing** (1000×+ speed-up), `db/demo/01_...` |
-| **Transactions / ACID** | **Lab → Transactions**, `db/demo/02_transactions_acid.sql` |
-| **Locking** (shared / exclusive, NOWAIT) | **Lab → Locking**, `db/demo/03_locking_and_mvcc.sql` (two terminals) |
-| **MVCC / isolation levels** | **Lab → MVCC** |
-| **Recovery / WAL** | **Lab → WAL**, `db/demo/04_recovery_and_wal.md` (kill the server, data survives) |
-| **Role-based access** (roles, column GRANTs, row-level security) | `db/01_roles.sql`, `db/05_security.sql`, **Lab → Security**, `db/demo/05_...` |
-| **Object-relational features** (composite type, enums, JSONB, ranges, INHERITS) | `db/02_schema.sql`, `db/demo/05_...` |
-| **Triggers / stored functions** (trust score, audit log, versioning) | `db/03_functions.sql`, `db/04_triggers.sql`, Admin → audit log |
-| **Temporal data / time travel** | `profile_history` (`tstzrange` + exclusion constraint), Dashboard → Time Travel |
-| **AI search without extensions** | `search_students_ai()`: 16-dim fingerprints, GIN shortlist, cosine ranking in plain SQL |
+## 4. What had to bend (PostgreSQL → MongoDB)
 
-## 4. How security works (good question for the teacher)
+| PostgreSQL feature | MongoDB replacement | Honest difference |
+|---|---|---|
+| Row-level security | read-only **view** for the public, API checks "is this yours" using the signed token | MongoDB cannot enforce per-row rules for users inside the database |
+| Triggers (trust score, snapshots, audit) | service code inside one transaction + **change stream** for audit | The audit trail is asynchronous (milliseconds later), not part of the same commit |
+| GIN trigram "contains" search | `name_tokens` array + anchored prefix search | Finds word starts ("hass"), not middles of words |
+| `FOR SHARE / FOR UPDATE / NOWAIT` | `WriteConflict` fail-fast, waiting plain writes, optimistic `rev` | No explicit shared lock |
+| `EXCLUDE USING gist` (no overlapping versions) | partial unique index on open versions | Only guarantees one open version per student |
+| Custom SQL functions | JavaScript service + aggregation pipeline | Logic lives in the app, not the database |
+| `pgvector`-style SQL math | `$reduce` cosine in a pipeline (`$vectorSearch` is Atlas-only) | Scans the shortlisted profiles, no ANN index |
+| Table joins | embedding (most) and `$lookup` (shortlist) | Duplicated names (`full_name`, endorser name) must be kept in step |
+| `pg_stat_activity`, `pg_locks` | `explain`, `serverStatus` | Less lock detail is exposed |
 
-The Node API **never decides permissions**. For each request it runs `SET LOCAL ROLE sl_student` (or recruiter, endorser, admin, public)
-and sets `app.user_id`. PostgreSQL then enforces column-level GRANTs and row-level security. A student cannot forge a trust score, even
-with a bug in the API, because the database refuses.
-
-## 5. Notes
-
-* **PDF export** uses the browser's print dialog (choose "Save as PDF"). No headless browser needed.
-* **AI search** is implemented in pure SQL (no pgvector), so it runs on any PostgreSQL 16 install.
-* Tests: with the server running, `cd server && npm test` runs 45 end-to-end checks. It changes demo data, so run `npm run db:reset` afterwards.
-
-## 6. Folder map
+## 5. Folder map
 
 ```
-db/       01_roles  02_schema  03_functions  04_triggers  05_security  06_seed_catalog  07_seed_bulk  demo/
-server/   Express API (src/routes: account, me, public, admin, lab), setup + smoke-test scripts
-web/      React app (pages/, components/, themes.js, cv.css, portfolio.css)
+db/catalog.json          skills, categories, search words (loaded by setup)
+db/demo/recovery.md      crash and backup walkthrough
+server/scripts/          db-start.js, setup.js, smoke-test.js, crash-demo.js
+server/src/              index.js, db.js, auth.js, audit.js, lib/, routes/
+web/                     React + Three.js frontend
 ```

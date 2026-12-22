@@ -16,9 +16,9 @@ const IDEAS = [
   ['Search by meaning', 'Ask for "someone who can ship a mobile app". Profiles are matched on what they are good at, ranked in milliseconds across one hundred thousand students.'],
   ['A profile with memory', 'Every change is kept as a dated version. Scrub back to any moment, compare, and restore.'],
   ['CVs and portfolio sites', 'One source of truth becomes six CV templates and six portfolio designs, each with its own 3D hero.'],
-  ['Security at the data layer', 'Roles, column permissions and row-level policies are enforced by PostgreSQL, not by application code.'],
+  ['Security at the data layer', 'Custom database roles, read-only views and schema validators are enforced by MongoDB itself, with ownership rules in the API.'],
 ];
-const CONCEPTS = ['B-tree and covering indexes', 'GIN trigram search', 'Query planning', 'ACID transactions', 'Row-level locking', 'MVCC snapshots', 'Write-ahead logging', 'Row-level security', 'Triggers', 'Composite types', 'Range types', 'Exclusion constraints'];
+const CONCEPTS = ['Compound and multikey indexes', 'Covered queries', 'explain() plans', 'Multi-document ACID transactions', 'Document-level locking', 'Snapshot isolation', 'Journal and oplog', 'Roles, users and views', 'Change streams', 'Embedded documents', 'Time-travel versions', '$jsonSchema validation'];
 
 export default function Landing() {
   const { login, toast, user } = useApp();
@@ -36,7 +36,7 @@ export default function Landing() {
   return (
     <Page>
       <section className="hero">
-        <div className="metaline label"><span>PostgreSQL 16</span><span>100,000 profiles</span><span>Verified skills</span></div>
+        <div className="metaline label"><span>MongoDB 9</span><span>100,000 profiles</span><span>Verified skills</span></div>
         <h1><SplitText text="Skills, with receipts." italic={[2]} delay={0.15} /></h1>
         <div className="hero-sub">
           <p>SkillLedger is a student profile where every skill is backed by evidence, endorsed by people who know the work, and scored by the database. Recruiters find talent by meaning. Students leave with a CV and a portfolio site.</p>

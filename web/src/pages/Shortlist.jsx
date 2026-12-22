@@ -16,7 +16,7 @@ export default function Shortlist() {
   return (
     <Page>
       <span className="label">Recruiter</span><h1 style={{ marginTop: 18 }}>Your <span className="it">shortlist.</span></h1>
-      <p className="muted">Only you can see this list. Row-level security hides it from every other recruiter.</p>
+      <p className="muted">Only you can see this list. Every query is filtered by your own recruiter id, so no other recruiter can see it.</p>
       {!rows.length && <Empty>Nobody yet. Use Explore and tap “Shortlist” on a profile.</Empty>}
       <div className="grid gauto">
         <AnimatePresence>

@@ -4,23 +4,26 @@ import cors from 'cors';
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
-import { authOptional } from './auth.js';
-import { httpError, pool } from './db.js';
+import { authOptional, wrap } from './auth.js';
+import { connect, client, httpError, DB_NAME } from './db.js';
+import { startAudit, stopAudit } from './audit.js';
 import account from './routes/account.js';
 import me from './routes/me.js';
 import pub from './routes/public.js';
 import admin from './routes/admin.js';
 import lab from './routes/lab.js';
 
+await connect();
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: '200kb' }));
 app.use(authOptional);
 
-app.get('/api/health', async (_req, res) => {
-  const { rows } = await pool.query('SELECT now() AS now, current_setting($1) AS version', ['server_version']);
-  res.json({ ok: true, ...rows[0] });
-});
+app.get('/api/health', wrap(async (_req, res) => {
+  const info = await client.db('admin').command({ buildInfo: 1 }).catch(() => null);
+  const ping = await client.db(DB_NAME).command({ ping: 1 });
+  res.json({ ok: ping.ok === 1, now: new Date(), version: info?.version ?? 'unknown', database: DB_NAME });
+}));
 app.use('/api', account, me, pub, admin, lab);
 app.use('/api', (_req, res) => res.status(404).json({ error: 'No such endpoint.' }));
 
@@ -38,5 +41,8 @@ app.use((err, _req, res, _next) => {
   res.status(status).json({ error: message, code });
 });
 
-const port = process.env.PORT || 4001;
-app.listen(port, () => console.log(`SkillLedger API listening on http://localhost:${port}`));
+await startAudit();
+const port = process.env.PORT || 4000;
+const server = app.listen(port, () => console.log(`SkillLedger API (MongoDB) listening on http://localhost:${port}`));
+const bye = async () => { server.close(); await stopAudit(); await client.close(); process.exit(0); };
+process.on('SIGINT', bye); process.on('SIGTERM', bye);

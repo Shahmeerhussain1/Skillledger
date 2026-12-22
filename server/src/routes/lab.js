@@ -1,203 +1,248 @@
 // ADBMS LAB: live, safe demonstrations of the course concepts, driven from the browser.
-//   - EXPLAIN comparison with / without an index      (Lectures 3, 6)
-//   - transactions and ACID                           (Lecture 4)
-//   - shared / exclusive locks between two connections (Lecture 4)
-//   - MVCC and isolation levels                       (Lecture 4)
-//   - write-ahead log and durability                  (Lecture 5)
-// Only the scratch table lab_ledger is ever written to; everything else is read-only.
+//   - explain() with / without an index        (indexing, query optimisation)
+//   - multi-document transactions              (ACID)
+//   - document-level locking, write conflicts  (concurrency control)
+//   - snapshot reads                           (MVCC / isolation)
+//   - journal + oplog                          (recovery, durability)
+//   - database users, custom roles, views      (security)
+// Only the scratch collection lab_ledger is ever written to; everything else is read-only.
 import { Router } from 'express';
-import { pool } from '../db.js';
+import { MongoClient } from 'mongodb';
+import { client, H, URI, DB_NAME, withTxn } from '../db.js';
 import { requireAuth, wrap } from '../auth.js';
+import { nameFilter } from './public.js';
 
 const r = Router();
 r.use('/lab', requireAuth());
-
 const sleep = (ms) => new Promise((ok) => setTimeout(ok, ms));
-const NO_INDEX = ['enable_indexscan', 'enable_bitmapscan', 'enable_indexonlyscan'];
-
-async function admin(fn) {                       // one connection acting as sl_admin, always cleaned up
-  const c = await pool.connect();
-  try { await c.query('SET ROLE sl_admin'); return await fn(c); }
-  finally { await c.query('RESET ROLE').catch(() => {}); c.release(); }
-}
+const ms = (t0) => +(Number(process.hrtime.bigint() - t0) / 1e6).toFixed(3);
 
 // ------------------------------------------------------------------ EXPLAIN
-function flatten(node, out = []) {
-  out.push({ type: node['Node Type'], relation: node['Relation Name'] || null, index: node['Index Name'] || null,
-             rows: node['Actual Rows'], ms: +(node['Actual Total Time'] ?? 0).toFixed(3) });
-  (node.Plans || []).forEach((p) => flatten(p, out));
+function flatten(stage, rel, out = []) {
+  if (!stage) return out;
+  out.push({ type: stage.stage, relation: stage.stage === 'COLLSCAN' || stage.stage === 'FETCH' ? rel : null, index: stage.indexName || null, rows: stage.nReturned, ms: stage.executionTimeMillisEstimate ?? 0 });
+  for (const s of stage.inputStages || (stage.inputStage ? [stage.inputStage] : [])) flatten(s, rel, out);
   return out;
 }
-async function explain(c, sql, noIndex) {
-  const runs = [];
-  for (let i = 0; i < 3; i++) {                 // 3 runs, keep the best (first one warms the cache)
-    await c.query('BEGIN');
-    if (noIndex) for (const s of NO_INDEX) await c.query(`SET LOCAL ${s} = off`);
-    const res = await c.query(`EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ${sql}`);
-    await c.query('ROLLBACK');
-    const p = res.rows[0]['QUERY PLAN'][0];
-    runs.push({ ms: p['Execution Time'], plan: p.Plan, planning: p['Planning Time'] });
-  }
-  const best = runs.reduce((a, b) => (b.ms < a.ms ? b : a));
-  return { executionMs: +best.ms.toFixed(3), planningMs: +best.planning.toFixed(3), nodes: flatten(best.plan),
-           bufferHits: best.plan['Shared Hit Blocks'] ?? 0, bufferReads: best.plan['Shared Read Blocks'] ?? 0 };
+async function measure(col, filter, projection, noIndex) {
+  const make = () => { let c = col.find(filter, { projection }); if (noIndex) c = c.hint({ $natural: 1 }); return c; };
+  let best = Infinity;
+  for (let i = 0; i < 3; i++) { const t0 = process.hrtime.bigint(); await make().toArray(); best = Math.min(best, ms(t0)); }   // first run warms the cache, keep the best
+  const ex = await make().explain('executionStats');
+  const st = ex.executionStats;
+  return { executionMs: +best.toFixed(2), docsExamined: st.totalDocsExamined, keysExamined: st.totalKeysExamined, returned: st.nReturned,
+           nodes: flatten(st.executionStages, col.collectionName) };
 }
 
 r.get('/lab/explain', wrap(async (req, res) => {
   const which = String(req.query.exp || 'profile');
-  const out = await admin(async (c) => {
-    const alex = (await c.query(`SELECT user_id FROM app_user WHERE email = 'student@skillledger.dev'`)).rows[0].user_id;
-    const skillName = String(req.query.skill || 'React');
-    const sk = (await c.query('SELECT skill_id FROM skill WHERE lower(name) = lower($1)', [skillName])).rows[0];
-    const skillId = sk ? sk.skill_id : 1;
-    const text = String(req.query.q || 'hassan kh').slice(0, 40);
-    const E = {
-      profile: { title: "Load one student's skills", index: 'idx_claim_user', kind: 'B-tree secondary index',
-                 explain: 'The profile page asks for every claim of ONE user out of ~500,000. With the index PostgreSQL jumps straight to them; without it, it reads the whole table.',
-                 sql: `SELECT * FROM skill_claim WHERE user_id = ${+alex}` },
-      skill: { title: `Recruiter search: best "${skillName}" students`, index: 'idx_claim_skill_trust', kind: 'Covering B-tree (skill_id, trust_score DESC) INCLUDE (user_id, level)',
-               explain: 'Equality on skill_id plus a range on trust_score, already sorted: an Index Only Scan never even touches the table.',
-               sql: `SELECT user_id, level, trust_score FROM skill_claim WHERE skill_id = ${+skillId} AND trust_score >= 60 ORDER BY trust_score DESC LIMIT 20` },
-      name: { title: `Partial name search "%${text}%"`, index: 'idx_user_name_trgm', kind: 'GIN trigram index',
-              explain: 'A normal B-tree cannot help with ILIKE %text%. A GIN index over 3-letter chunks (trigrams) can.',
-              sql: `SELECT user_id, full_name FROM app_user WHERE full_name ILIKE ${c.escapeLiteral('%' + text + '%')}` },
-    };
-    const e = E[which] || E.profile;
-    const withIndex = await explain(c, e.sql, false);
-    const withoutIndex = await explain(c, e.sql, true);
-    const idx = (await c.query(`SELECT indexname, indexdef, pg_size_pretty(pg_relation_size(indexname::regclass)) AS size
-                                FROM pg_indexes WHERE schemaname = 'public' AND tablename IN ('skill_claim','app_user','student_profile') ORDER BY tablename, indexname`)).rows;
-    const rows = (await c.query('SELECT (SELECT count(*) FROM skill_claim)::int AS claims, (SELECT count(*) FROM app_user)::int AS users')).rows[0];
-    return { ...e, key: which, withIndex, withoutIndex, speedup: +(withoutIndex.executionMs / Math.max(withIndex.executionMs, 0.001)).toFixed(1), indexes: idx, tableSizes: rows };
-  });
-  res.json(out);
+  const P = H().profiles;
+  const skillName = String(req.query.skill || 'React');
+  const sk = await H().skills.findOne({ name_lc: skillName.toLowerCase() });
+  const text = String(req.query.q || 'hassan kh').slice(0, 40);
+  const E = {
+    profile: { title: 'Load one student profile by username', index: 'uq_username', kind: 'Unique B-tree index on username',
+      explain: 'The profile page asks for ONE profile out of the whole collection. With the index MongoDB jumps straight to it; without it, it reads every document (COLLSCAN).',
+      query: `db.profiles.find({ username: "alex" })`, filter: { username: 'alex' }, projection: undefined },
+    skill: { title: `Recruiter search: public "${skillName}" students with trust >= 60`, index: 'ix_skill_trust', kind: 'Compound multikey index on skills.skill_id, skills.trust',
+      explain: 'Each skill inside the skills array gets its own index entry (a multikey index), so $elemMatch on skill and trust becomes a tight index range instead of a full scan.',
+      query: `db.profiles.find({ is_public: true, skills: { $elemMatch: { skill_id: ${sk?._id ?? 1}, trust: { $gte: 60 } } } })`,
+      filter: { is_public: true, skills: { $elemMatch: { skill_id: sk?._id ?? 1, trust: { $gte: 60 } } } }, projection: { _id: 1 } },
+    name: { title: `Name search by word prefix "${text}"`, index: 'ix_name_tokens', kind: 'Multikey index on name_tokens (lower-case words of the name)',
+      explain: 'MongoDB has no trigram index, so each name is stored as a list of lower-case words and every search word becomes an anchored prefix (^hass). Anchored prefixes can use the index; "contains" searches cannot.',
+      query: `db.profiles.find({ is_public: true, $and: [${text.split(/\s+/).map((w) => `{ name_tokens: /^${w}/ }`).join(', ')}] })`, filter: nameFilter(text), projection: { full_name: 1 } },
+    covered: { title: 'Covered query: usernames starting with "ay"', index: 'uq_username', kind: 'Covered query (answered from the index alone)',
+      explain: 'When the projection asks only for fields that are inside the index, MongoDB never opens the documents at all: totalDocsExamined is 0.',
+      query: `db.profiles.find({ username: /^ay/ }, { username: 1, _id: 0 })`, filter: { username: { $regex: '^ay' } }, projection: { username: 1, _id: 0 } },
+  };
+  const e = E[which] || E.profile;
+  const withIndex = await measure(P, e.filter, e.projection, false);
+  const withoutIndex = await measure(P, e.filter, e.projection, true);
+  const stats = await H().db.command({ collStats: 'profiles' });
+  const idx = (await P.indexes()).map((i) => ({ indexname: i.name, indexdef: JSON.stringify(i.key) + (i.unique ? ' unique' : '') + (i.partialFilterExpression ? ' partial' : ''), size: `${(stats.indexSizes[i.name] / 1048576).toFixed(1)} MB` }));
+  const { filter, projection, ...pub } = e;
+  res.json({ ...pub, sql: e.query, key: which, withIndex, withoutIndex, speedup: +(withoutIndex.executionMs / Math.max(withIndex.executionMs, 0.01)).toFixed(1),
+             indexes: idx, tableSizes: { profiles: await P.estimatedDocumentCount(), users: await H().users.estimatedDocumentCount() } });
 }));
 
 // ------------------------------------------------------------------ TRANSACTIONS / ACID
-const balances = async (c) => (await c.query('SELECT id, label, balance FROM lab_ledger ORDER BY id')).rows;
-r.post('/lab/reset', wrap(async (_req, res) => {
-  await admin((c) => c.query(`UPDATE lab_ledger SET balance = CASE id WHEN 1 THEN 1000 ELSE 500 END`));
-  res.json({ ok: true });
-}));
+const L = () => H().ledger;
+const balances = async (session) => (await L().find({}, { session }).sort({ _id: 1 }).toArray()).map((x) => ({ id: x._id, label: x.label, balance: x.balance }));
+const resetLedger = () => Promise.all([L().updateOne({ _id: 1 }, { $set: { balance: 1000, v: 1 } }), L().updateOne({ _id: 2 }, { $set: { balance: 500, v: 1 } })]);
+r.post('/lab/reset', wrap(async (_req, res) => { await resetLedger(); res.json({ ok: true }); }));
 
 r.post('/lab/transaction', wrap(async (req, res) => {
   const mode = req.body?.mode === 'naive' ? 'naive' : 'transaction';
   const amount = Math.max(1, Math.min(100000, Number(req.body?.amount) || 200));
   const crash = !!req.body?.crash;
   const steps = [];
-  const out = await admin(async (c) => {
-    await c.query(`UPDATE lab_ledger SET balance = CASE id WHEN 1 THEN 1000 ELSE 500 END`);
-    const before = await balances(c);
-    const exec = async (sql, params, note) => {
-      try { await c.query(sql, params); steps.push({ sql: sql.replace(/\$1/g, amount), note, ok: true }); return true; }
-      catch (e) { steps.push({ sql: sql.replace(/\$1/g, amount), note: `${e.message}`, ok: false, code: e.code }); return false; }
-    };
-    if (mode === 'naive') {
-      steps.push({ sql: '-- no BEGIN: every statement commits by itself', note: 'autocommit mode', ok: true });
-      const a = await exec('UPDATE lab_ledger SET balance = balance - $1 WHERE id = 1', [amount], 'Alice is debited and that is already committed');
-      if (a && crash) steps.push({ sql: '-- 💥 the server crashes here', note: 'step 2 never runs', ok: false });
-      else if (a) await exec('UPDATE lab_ledger SET balance = balance + $1 WHERE id = 2', [amount], 'Bob is credited');
-    } else {
-      await c.query('BEGIN'); steps.push({ sql: 'BEGIN', note: 'start a transaction', ok: true });
-      const a = await exec('UPDATE lab_ledger SET balance = balance - $1 WHERE id = 1', [amount], 'Alice is debited (not visible to anyone yet)');
-      let good = a;
-      if (a && crash) { steps.push({ sql: '-- 💥 the server crashes here', note: 'the transaction never reaches COMMIT', ok: false }); good = false; }
-      else if (a) good = await exec('UPDATE lab_ledger SET balance = balance + $1 WHERE id = 2', [amount], 'Bob is credited');
-      if (good) { await c.query('COMMIT'); steps.push({ sql: 'COMMIT', note: 'both changes become permanent together', ok: true }); }
-      else { await c.query('ROLLBACK'); steps.push({ sql: 'ROLLBACK', note: 'everything is undone, as if nothing happened', ok: true }); }
-    }
-    const after = await balances(c);
-    return { before, after };
-  });
+  await resetLedger();
+  const before = await balances();
+  const debit = `db.lab_ledger.updateOne({ _id: 1 }, { $inc: { balance: -${amount} } })`;
+  const credit = `db.lab_ledger.updateOne({ _id: 2 }, { $inc: { balance: ${amount} } })`;
+  const run = async (cmd, note, filter, inc, session) => {
+    try { await L().updateOne(filter, { $inc: { balance: inc } }, { session }); steps.push({ sql: cmd, note, ok: true }); return true; }
+    catch (e) { steps.push({ sql: cmd, note: e.message, ok: false, code: e.code }); return false; }
+  };
+  if (mode === 'naive') {
+    steps.push({ sql: '// no session, no transaction: every write is committed by itself', note: 'each statement is its own tiny transaction', ok: true });
+    const a = await run(debit, 'Alice is debited and that is already permanent', { _id: 1 }, -amount);
+    if (a && crash) steps.push({ sql: '// the server crashes here', note: 'step 2 never runs', ok: false });
+    else if (a) await run(credit, 'Bob is credited', { _id: 2 }, amount);
+  } else {
+    const session = client.startSession();
+    try {
+      session.startTransaction({ readConcern: { level: 'snapshot' }, writeConcern: { w: 'majority' } });
+      steps.push({ sql: 'session.startTransaction()', note: 'start a multi-document transaction', ok: true });
+      let good = await run(debit, 'Alice is debited (invisible to everyone else for now)', { _id: 1 }, -amount, session);
+      if (good && crash) { steps.push({ sql: '// the server crashes here', note: 'the transaction never reaches commitTransaction()', ok: false }); good = false; }
+      else if (good) good = await run(credit, 'Bob is credited', { _id: 2 }, amount, session);
+      if (good) { await session.commitTransaction(); steps.push({ sql: 'session.commitTransaction()', note: 'both changes become permanent together', ok: true }); }
+      else { await session.abortTransaction(); steps.push({ sql: 'session.abortTransaction()', note: 'everything is undone, as if nothing happened', ok: true }); }
+    } finally { await session.endSession(); }
+  }
+  const after = await balances();
   const total = (rows) => rows.reduce((s, x) => s + x.balance, 0);
-  res.json({ mode, amount, crash, steps, ...out, totalBefore: total(out.before), totalAfter: total(out.after), consistent: total(out.before) === total(out.after) });
+  res.json({ mode, amount, crash, steps, before, after, totalBefore: total(before), totalAfter: total(after), consistent: total(before) === total(after) });
 }));
 
-// ------------------------------------------------------------------ LOCKING
-async function twoSessions(fn) {
-  const a = await pool.connect(); const b = await pool.connect(); const spy = await pool.connect();
-  try {
-    for (const c of [a, b]) { await c.query('SET ROLE sl_admin'); await c.query('BEGIN'); }
-    return await fn(a, b, spy);
-  } finally {
-    for (const c of [a, b]) { await c.query('ROLLBACK').catch(() => {}); await c.query('RESET ROLE').catch(() => {}); c.release(); }
-    spy.release();
-  }
-}
-
+// ------------------------------------------------------------------ LOCKING / CONCURRENCY CONTROL
 r.post('/lab/locking', wrap(async (_req, res) => {
   const results = [];
-  const attempt = async (title, aSql, bSql, why, expectOk) => {
-    await twoSessions(async (a, b) => {
-      await a.query(aSql);
-      let outcome, ok;
-      try { await b.query(bSql); outcome = 'B got the lock immediately'; ok = true; }
-      catch (e) { outcome = e.code === '55P03' ? 'B was refused: lock not available (55P03)' : e.message; ok = false; }
-      results.push({ title, a: aSql, b: bSql, outcome, ok, expected: expectOk === ok, why });
-    });
+  await resetLedger();
+  const inc = (id) => `db.lab_ledger.updateOne({ _id: ${id} }, { $inc: { v: 1 } })`;
+  const two = async (fn) => {
+    const a = client.startSession(); const b = client.startSession();
+    try { return await fn(a, b); } finally { for (const s of [a, b]) { if (s.inTransaction()) await s.abortTransaction().catch(() => {}); await s.endSession(); } }
   };
-  const row = 'SELECT * FROM lab_ledger WHERE id = 1';
-  await attempt('Shared + Shared', `${row} FOR SHARE`, `${row} FOR SHARE NOWAIT`, 'Two readers can hold shared locks together.', true);
-  await attempt('Shared + Exclusive', `${row} FOR SHARE`, `${row} FOR UPDATE NOWAIT`, 'A writer cannot take an exclusive lock while someone holds a shared lock.', false);
-  await attempt('Exclusive + Exclusive', `${row} FOR UPDATE`, `${row} FOR UPDATE NOWAIT`, 'Two writers can never hold the same row at the same time.', false);
+  const bump = (id, session) => L().updateOne({ _id: id }, { $inc: { v: 1 } }, { session });
 
-  // exclusive lock: B WAITS (instead of failing) and continues after A commits
-  await twoSessions(async (a, b, spy) => {
-    await a.query('UPDATE lab_ledger SET balance = balance WHERE id = 1');
-    const pid = (await b.query('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    const t0 = Date.now();
-    const bDone = b.query('UPDATE lab_ledger SET balance = balance WHERE id = 1').then(() => Date.now() - t0);
-    await sleep(700);
-    const w = (await spy.query(`SELECT wait_event_type, wait_event, state FROM pg_stat_activity WHERE pid = $1`, [pid])).rows[0];
-    const locks = (await spy.query(`SELECT mode, granted, pid FROM pg_locks WHERE locktype IN ('transactionid','tuple') ORDER BY granted DESC, pid LIMIT 6`)).rows;
-    await a.query('COMMIT');
-    const waited = await bDone;
-    results.push({ title: 'Exclusive lock makes B wait', a: 'UPDATE ... WHERE id = 1   (held, not yet committed)', b: 'UPDATE ... WHERE id = 1   (blocks)',
-                   outcome: `B waited ${waited} ms, then continued the moment A committed`, ok: true, expected: true,
-                   why: `While waiting, pg_stat_activity showed B as wait_event_type = ${w?.wait_event_type}, wait_event = ${w?.wait_event}.`, waitState: w, locks });
+  await two(async (a, b) => {
+    a.startTransaction(); b.startTransaction();
+    await bump(1, a);
+    let outcome, ok = true;
+    try { await bump(2, b); outcome = 'B updated the other document immediately'; } catch (e) { outcome = e.message; ok = false; }
+    results.push({ title: 'Different documents', a: `session A (in a transaction): ${inc(1)}`, b: `session B (in a transaction): ${inc(2)}`, outcome, ok, expected: ok === true,
+      why: 'MongoDB locks one DOCUMENT at a time, not a whole collection. Two writers on different documents never wait for each other.' });
   });
+
+  await two(async (a, b) => {
+    a.startTransaction(); b.startTransaction();
+    await bump(1, a);
+    let outcome, ok = true;
+    const t0 = process.hrtime.bigint();
+    try { await bump(1, b); outcome = 'B got in (unexpected)'; } catch (e) { ok = false; outcome = `B was refused at once after ${ms(t0).toFixed(0)} ms: ${e.codeName || 'WriteConflict'} (code ${e.code}), labelled TransientTransactionError`; }
+    results.push({ title: 'Same document, two transactions', a: `session A (in a transaction): ${inc(1)}`, b: `session B (in a transaction): ${inc(1)}`, outcome, ok, expected: ok === false,
+      why: 'The first writer owns the document. The second transaction does not wait: it fails fast and the driver is told to retry the whole transaction (this is the equivalent of NOWAIT).' });
+  });
+
+  await two(async (a) => {
+    a.startTransaction(); await bump(1, a);
+    const t0 = process.hrtime.bigint();
+    const seen = await L().findOne({ _id: 1 });
+    results.push({ title: 'A reader meets a writer', a: `session A (in a transaction): ${inc(1)}   (not committed yet)`, b: 'plain read: db.lab_ledger.findOne({ _id: 1 })',
+      outcome: `B read the last committed version (v = ${seen.v}) in ${ms(t0).toFixed(1)} ms without waiting`, ok: true, expected: true,
+      why: 'Readers never block writers and writers never block readers: a read sees the last committed version of the document (MVCC snapshot).' });
+  });
+
+  await two(async (a) => {
+    a.startTransaction(); await bump(1, a);
+    const t0 = process.hrtime.bigint();
+    const waiting = L().updateOne({ _id: 1 }, { $inc: { v: 1 } }, { maxTimeMS: 8000 }).then(() => ms(t0));
+    await sleep(700);
+    await a.commitTransaction();
+    const waited = await waiting;
+    results.push({ title: 'A single write waits for a transaction', a: `session A (in a transaction): ${inc(1)}, then commit`, b: `plain write, no transaction: ${inc(1)}`,
+      outcome: `B waited about ${Math.round(waited)} ms and continued the moment A committed`, ok: true, expected: true,
+      why: 'A write outside a transaction is retried internally by the server until the document is free, so it simply waits (like a normal exclusive lock).' });
+  });
+
+  {
+    await resetLedger();
+    const doc = await L().findOne({ _id: 2 });
+    const bothRead = doc.v;
+    const w1 = await L().updateOne({ _id: 2, v: bothRead }, { $inc: { balance: 10, v: 1 } });
+    const w2 = await L().updateOne({ _id: 2, v: bothRead }, { $inc: { balance: 10, v: 1 } });
+    results.push({ title: 'Optimistic locking with a version field', a: `updateOne({ _id: 2, v: ${bothRead} }, { $inc: { balance: 10, v: 1 } })`, b: `updateOne({ _id: 2, v: ${bothRead} }, ...)   (same, now stale)`,
+      outcome: `A matched ${w1.matchedCount} document, B matched ${w2.matchedCount}: B knows its copy was stale and must read again`, ok: w2.matchedCount === 0 ? false : true, expected: w2.matchedCount === 0 && w1.matchedCount === 1,
+      why: 'No lock is held. Every update says "only if the version is still what I read". This is how the profile service avoids lost updates (field rev).' });
+    await resetLedger();
+  }
   res.json({ results });
 }));
 
 // ------------------------------------------------------------------ MVCC / ISOLATION
 r.post('/lab/mvcc', wrap(async (_req, res) => {
   const out = {};
-  for (const level of ['REPEATABLE READ', 'READ COMMITTED']) {
-    const a = await pool.connect(); const b = await pool.connect();
-    const steps = [];
-    try {
-      await a.query('SET ROLE sl_admin'); await b.query('SET ROLE sl_admin');
-      await b.query('UPDATE lab_ledger SET balance = 500 WHERE id = 2');
-      const read = async (who, c) => { const x = (await c.query('SELECT balance, xmin::text AS xmin FROM lab_ledger WHERE id = 2')).rows[0]; steps.push({ who, sql: 'SELECT balance, xmin FROM lab_ledger WHERE id = 2', result: `balance = ${x.balance}, row version (xmin) = ${x.xmin}` }); };
-      await a.query(`BEGIN ISOLATION LEVEL ${level}`); steps.push({ who: 'A', sql: `BEGIN ISOLATION LEVEL ${level}`, result: 'A starts a transaction' });
-      await read('A', a);
-      await b.query('UPDATE lab_ledger SET balance = balance + 100 WHERE id = 2'); steps.push({ who: 'B', sql: 'UPDATE lab_ledger SET balance = balance + 100 WHERE id = 2;  COMMIT', result: 'B writes a NEW row version. A is not blocked.' });
-      await read('A', a);
-      await a.query('COMMIT'); steps.push({ who: 'A', sql: 'COMMIT', result: 'A finishes' });
-      await read('A', a);
-      out[level] = steps;
-    } finally {
-      await b.query('UPDATE lab_ledger SET balance = 500 WHERE id = 2').catch(() => {});
-      for (const c of [a, b]) { await c.query('ROLLBACK').catch(() => {}); await c.query('RESET ROLE').catch(() => {}); c.release(); }
+  const read = async (steps, who, session) => {
+    const x = await L().findOne({ _id: 2 }, { session });
+    steps.push({ who, sql: `db.lab_ledger.findOne({ _id: 2 })${session ? '   // inside A\'s transaction' : ''}`, result: `balance = ${x.balance}, version v = ${x.v}` });
+  };
+  const bWrites = async (steps) => { await L().updateOne({ _id: 2 }, { $inc: { balance: 100, v: 1 } }); steps.push({ who: 'B', sql: 'db.lab_ledger.updateOne({ _id: 2 }, { $inc: { balance: 100, v: 1 } })', result: 'B commits a NEW version of the document. A is not blocked.' }); };
+  try {
+    await resetLedger();
+    {
+      const steps = []; const a = client.startSession();
+      try {
+        a.startTransaction({ readConcern: { level: 'snapshot' } }); steps.push({ who: 'A', sql: 'session.startTransaction({ readConcern: { level: "snapshot" } })', result: 'A takes a snapshot of the database' });
+        await read(steps, 'A', a); await bWrites(steps); await read(steps, 'A', a);
+        await a.commitTransaction(); steps.push({ who: 'A', sql: 'session.commitTransaction()', result: 'A finishes' }); await read(steps, 'A');
+      } finally { await a.endSession(); }
+      out['SNAPSHOT (inside a transaction)'] = steps;
     }
-  }
+    await resetLedger();
+    {
+      const steps = []; steps.push({ who: 'A', sql: '// no transaction: readConcern "local"', result: 'A just reads, no snapshot is held' });
+      await read(steps, 'A'); await bWrites(steps); await read(steps, 'A');
+      out['PLAIN READS (no transaction)'] = steps;
+    }
+  } finally { await resetLedger(); }
   res.json(out);
 }));
 
-// ------------------------------------------------------------------ WAL / DURABILITY
+// ------------------------------------------------------------------ JOURNAL / OPLOG / DURABILITY
+const wtLog = async () => (await H().db.admin().command({ serverStatus: 1 })).wiredTiger?.log ?? {};
+const lastOp = async () => { const [o] = await client.db('local').collection('oplog.rs').find({}, { projection: { ts: 1, op: 1, ns: 1 } }).sort({ $natural: -1 }).limit(1).toArray(); return o; };
 r.post('/lab/wal', wrap(async (_req, res) => {
-  const c = await pool.connect();
-  try {
-    const lsn = async () => (await c.query('SELECT pg_current_wal_lsn()::text AS l')).rows[0].l;
-    const before = await lsn();
-    await c.query('BEGIN'); await c.query('SET LOCAL ROLE sl_admin');
-    await c.query('UPDATE lab_ledger SET balance = balance WHERE id = 1');
-    await c.query('COMMIT');
-    const after = await lsn();
-    const diff = (await c.query('SELECT pg_wal_lsn_diff($1::pg_lsn, $2::pg_lsn)::int AS bytes', [after, before])).rows[0].bytes;
-    const settings = (await c.query(`SELECT name, setting, unit FROM pg_settings WHERE name IN ('wal_level','fsync','synchronous_commit','full_page_writes','checkpoint_timeout','max_wal_size') ORDER BY name`)).rows;
-    res.json({ before, after, bytes: diff, settings });
-  } finally { c.release(); }
+  const [b, ob] = [await wtLog(), await lastOp()];
+  await L().updateOne({ _id: 1 }, { $inc: { v: 1 } }, { writeConcern: { w: 'majority', j: true } });        // returns only after the journal is flushed to disk
+  const [a, oa] = [await wtLog(), await lastOp()];
+  const key = 'log bytes written';
+  const ss = await H().db.admin().command({ serverStatus: 1 });
+  const tsText = (o) => `${o.ts.high ?? o.ts.t}:${o.ts.low ?? o.ts.i}  (${o.op} on ${o.ns})`;
+  const settings = [
+    { name: 'storage engine', setting: `${ss.storageEngine?.name} (persistent: ${ss.storageEngine?.persistent})` },
+    { name: 'replica set', setting: `${ss.repl?.setName} (the oplog is a second, replayable log)` },
+    { name: 'write concern used here', setting: '{ w: "majority", j: true }  (wait for journal flush)' },
+    { name: 'journal commit interval', setting: 'about 100 ms between group flushes; j: true forces one now' },
+    { name: 'checkpoints', setting: 'WiredTiger writes a full checkpoint about every 60 seconds' },
+    { name: 'log bytes written (total)', setting: String(a[key] ?? 'n/a') },
+  ];
+  res.json({ before: tsText(ob), after: tsText(oa), bytes: Math.max(0, (a[key] ?? 0) - (b[key] ?? 0)), settings });
+}));
+
+// ------------------------------------------------------------------ SECURITY: real database users
+const asUser = (user, pwd) => { const u = new URL(URI); u.username = user; u.password = pwd; u.searchParams.set('authSource', 'admin'); return new MongoClient(u.toString(), { serverSelectionTimeoutMS: 4000 }); };
+r.post('/lab/security', wrap(async (_req, res) => {
+  const out = [];
+  const trial = async (title, who, pwd, cmd, why, shouldBlock, fn) => {
+    const c = asUser(who, pwd);
+    try { await c.connect(); const msg = await fn(c.db(DB_NAME)); out.push({ title, who, cmd, ok: !shouldBlock, blocked: false, msg: msg || 'Allowed.', why }); }
+    catch (e) { out.push({ title, who, cmd, ok: shouldBlock, blocked: true, msg: `${e.codeName || 'Error'} (code ${e.code}): ${e.message.slice(0, 110)}`, why }); }
+    finally { await c.close().catch(() => {}); }
+  };
+  await trial('Read the public view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.findOne()', 'The reader role may only read the view, and the view hides private profiles and internal fields.', false,
+    async (d) => { const x = await d.collection('public_profiles').findOne(); return `Allowed. Fields returned: ${Object.keys(x).length}. "embedding" present? ${'embedding' in x}.`; });
+  await trial('Count private profiles through the view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.countDocuments({ is_public: false })', 'The view is defined with $match: { is_public: true }, so private rows simply do not exist for this user.', false,
+    async (d) => `Allowed, but the answer is ${await d.collection('public_profiles').countDocuments({ is_public: false })} private profiles.`);
+  await trial('Read the real profiles collection', 'sl_reader', 'skillledger_reader', 'db.profiles.findOne()', 'The role has no privilege on the base collection.', true, (d) => d.collection('profiles').findOne());
+  await trial('Write through the view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.insertOne({ ... })', 'Views are read-only.', true, (d) => d.collection('public_profiles').insertOne({ x: 1 }));
+  await trial('Read the audit log', 'sl_auditor', 'skillledger_auditor', 'db.audit_log.find().limit(1)', 'The auditor role has the find privilege on audit_log only.', false,
+    async (d) => `Allowed. ${(await d.collection('audit_log').find().limit(3).toArray()).length} newest rows read.`);
+  await trial('Edit the audit log', 'sl_auditor', 'skillledger_auditor', 'db.audit_log.updateOne(...)', 'No update privilege, and a capped collection also refuses growing or deleting documents.', true, (d) => d.collection('audit_log').updateOne({}, { $set: { actor: 'x' } }));
+  await trial('Read user accounts', 'sl_auditor', 'skillledger_auditor', 'db.users.findOne()', 'Password hashes live in users; the auditor role cannot see them.', true, (d) => d.collection('users').findOne());
+  await trial('Delete audit rows as the app', 'sl_app', 'skillledger_app', 'db.audit_log.deleteMany({})', 'Even the application user can only find and insert on audit_log: it is append-only.', true, (d) => d.collection('audit_log').deleteMany({}));
+  res.json(out);
 }));
 
 export default r;

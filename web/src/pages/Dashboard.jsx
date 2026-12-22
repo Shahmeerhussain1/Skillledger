@@ -156,7 +156,7 @@ function ProjectsTab({ p, reload, toast }) {
         <form style={{ marginTop: 16 }} onSubmit={(e) => { e.preventDefault(); post('/me/projects', pf, () => setPf({ title: '', description: '', url: '', tech: '' })); }}>
           <label className="f">Title<input required value={pf.title} onChange={(e) => setPf({ ...pf, title: e.target.value })} /></label>
           <label className="f">Description<textarea value={pf.description} onChange={(e) => setPf({ ...pf, description: e.target.value })} /></label>
-          <label className="f">Tech (comma separated)<input value={pf.tech} onChange={(e) => setPf({ ...pf, tech: e.target.value })} placeholder="React, Node, PostgreSQL" /></label>
+          <label className="f">Tech (comma separated)<input value={pf.tech} onChange={(e) => setPf({ ...pf, tech: e.target.value })} placeholder="React, Node, MongoDB" /></label>
           <label className="f">Link<input value={pf.url} onChange={(e) => setPf({ ...pf, url: e.target.value })} /></label>
           <button className="btn">Add project</button></form></div>
       <div className="card"><h3>Education &amp; experience</h3>
@@ -196,7 +196,7 @@ export function TimeTravel({ username, own, onRestored }) {
     <div className="grid" style={{ gap: 16 }}>
       <div className="card">
         <h3>Move through time</h3>
-        <p className="muted small">Every change creates a version stored with a PostgreSQL <code>tstzrange</code>. The exclusion constraint guarantees no two versions overlap.</p>
+        <p className="muted small">Every change stores a full copy of the profile with a <code>valid_from</code> and <code>valid_to</code> date. A partial unique index guarantees there is only ever one open version.</p>
         <input type="range" min={0} max={versions.length - 1} value={sIdx} onChange={(e) => setIdx(versions.length - 1 - +e.target.value)} />
         <div className="row" style={{ justifyContent: 'space-between', marginTop: 8 }}><small className="muted">{fmtDateTime(ordered[0].valid_from)}</small><small className="muted">now</small></div>
       </div>
@@ -253,7 +253,7 @@ function Match({ toast }) {
   return (
     <div className="grid" style={{ gap: 16 }}>
       <div className="card"><h3>Job match</h3><p className="muted small">Paste a job description. The database finds the skills it mentions and compares them with yours.</p>
-        <textarea rows={7} value={text} onChange={(e) => setText(e.target.value)} placeholder="We are looking for a React + TypeScript developer with Docker and PostgreSQL experience…" />
+        <textarea rows={7} value={text} onChange={(e) => setText(e.target.value)} placeholder="We are looking for a React + TypeScript developer with Docker and MongoDB experience…" />
         <button className="btn" style={{ marginTop: 12 }} disabled={busy || text.length < 5} onClick={go}>{busy ? 'Matching…' : 'Check my match'}</button></div>
       {res && (
         <div className="card">
@@ -280,7 +280,7 @@ function Settings({ p, setP, toast }) {
         <label className="f">Bio<textarea value={f.bio} onChange={(e) => setF({ ...f, bio: e.target.value })} /></label>
         <label className="f">University<input value={f.university} onChange={(e) => setF({ ...f, university: e.target.value })} /></label>
         <div className="row"><label className="f grow">City<input value={f.city} onChange={(e) => setF({ ...f, city: e.target.value })} /></label><label className="f grow">Country<input value={f.country} onChange={(e) => setF({ ...f, country: e.target.value })} /></label></div>
-        <label className="switch-row"><input type="checkbox" checked={f.is_public} onChange={(e) => setF({ ...f, is_public: e.target.checked })} /> Public profile (when off, row-level security hides you from everyone except you)</label>
+        <label className="switch-row"><input type="checkbox" checked={f.is_public} onChange={(e) => setF({ ...f, is_public: e.target.checked })} /> Public profile (when off, the API hides you from everyone except you and the admin)</label>
         <button className="btn" style={{ marginTop: 14 }}>Save</button></form>
       <div className="card"><h3>App theme</h3><ThemeGrid /></div>
     </div>

@@ -1,103 +1,160 @@
 // Public / shared endpoints: profiles, search, endorsements, shortlist, catalogue, stats.
 import { Router } from 'express';
-import { asUser, query } from '../db.js';
+import { ObjectId } from 'mongodb';
+import { H, oid, httpErr } from '../db.js';
 import { requireAuth, wrap } from '../auth.js';
+import { mutateProfile, toApi, embedQuery } from '../lib/profiles.js';
+import { tokens } from '../lib/scoring.js';
+import { historyRow } from './me.js';
 
 const r = Router();
-const run = (req, fn) => asUser(req.user || null, fn);
-const int = (v, d = null) => (Number.isInteger(+v) ? +v : d);
+const int = (v, d = null) => (Number.isInteger(+v) && v !== '' && v != null ? +v : d);
+const canSee = (p, u) => p.is_public || (u && (u.role === 'admin' || u.id === String(p._id)));   // "row-level security", done in the API layer
 
-// ---- catalogue + landing numbers ----
-r.get('/skills', wrap(async (req, res) => {
-  const { rows } = await run(req, (c) => c.query('SELECT s.skill_id, s.name, sc.category_id, sc.name AS category FROM skill s JOIN skill_category sc USING (category_id) ORDER BY sc.category_id, s.name'));
-  res.json(rows);
+r.get('/skills', wrap(async (_req, res) => {
+  const rows = await H().skills.find().sort({ category_id: 1, name: 1 }).toArray();
+  res.json(rows.map((s) => ({ skill_id: s._id, name: s.name, category_id: s.category_id, category: s.category })));
 }));
 
 let statsCache = { at: 0, data: null };
 r.get('/stats', wrap(async (_req, res) => {
-  if (Date.now() - statsCache.at > 60_000) { statsCache = { at: Date.now(), data: (await query('SELECT public_stats() AS s')).rows[0].s }; }
+  if (Date.now() - statsCache.at > 60_000) {
+    const [agg] = await H().profiles.aggregate([{ $group: { _id: null, students: { $sum: 1 }, skills: { $sum: { $size: '$skills' } },
+      evidence: { $sum: { $reduce: { input: '$skills', initialValue: 0, in: { $add: ['$$value', { $size: '$$this.evidence' }] } } } },
+      endorsements: { $sum: { $reduce: { input: '$skills', initialValue: 0, in: { $add: ['$$value', { $size: '$$this.endorsements' }] } } } } } }]).toArray();
+    const teachers = await H().users.countDocuments({ role: 'endorser' });
+    statsCache = { at: Date.now(), data: { students: agg?.students || 0, skills: agg?.skills || 0, evidence: agg?.evidence || 0, endorsements: agg?.endorsements || 0, teachers } };
+  }
   res.json(statsCache.data);
 }));
 
-// ---- one profile (what you may see depends on your role; PostgreSQL decides) ----
-async function profileByUsername(req, username) {
-  return run(req, async (c) => {
-    const id = (await c.query('SELECT user_id FROM student_profile WHERE username = $1', [username.toLowerCase()])).rows[0]?.user_id;
-    if (!id) return null;
-    const p = (await c.query('SELECT build_profile_json($1) AS p', [id])).rows[0].p;
-    return p;
-  });
+async function byUsername(req) {
+  const p = await H().profiles.findOne({ username: String(req.params.username).toLowerCase() });
+  if (!p || !canSee(p, req.user)) return null;
+  return p;
 }
 r.get('/profiles/:username', wrap(async (req, res) => {
-  const p = await profileByUsername(req, req.params.username);
+  const p = await byUsername(req);
   if (!p) return res.status(404).json({ error: 'No public profile with that username.' });
-  res.json(p);
+  res.json(toApi(p));
 }));
 
-// time travel for any profile you are allowed to see versions of (owner, recruiter, admin)
+// time travel for any profile you may see (owner, recruiter, admin)
 r.get('/profiles/:username/history', requireAuth('student', 'recruiter', 'admin'), wrap(async (req, res) => {
-  const rows = await run(req, async (c) => {
-    const id = (await c.query('SELECT user_id FROM student_profile WHERE username = $1', [req.params.username.toLowerCase()])).rows[0]?.user_id;
-    if (!id) return null;
-    return (await c.query(`SELECT history_id, lower(valid_during) AS valid_from, upper(valid_during) AS valid_to, reason,
-        jsonb_array_length(snapshot->'skills') AS skills, snapshot->>'headline' AS headline, (snapshot->>'completeness')::int AS completeness
-        FROM profile_history WHERE user_id = $1 ORDER BY lower(valid_during) DESC`, [id])).rows;
-  });
-  if (!rows) return res.status(404).json({ error: 'Profile not found.' });
-  res.json(rows);
+  const p = await byUsername(req);
+  if (!p) return res.status(404).json({ error: 'Profile not found.' });
+  res.json((await H().history.find({ user_id: p._id }).sort({ valid_from: -1 }).toArray()).map(historyRow));
 }));
 r.get('/profiles/:username/as-of', requireAuth('student', 'recruiter', 'admin'), wrap(async (req, res) => {
   const at = new Date(String(req.query.at || ''));
   if (isNaN(at)) return res.status(400).json({ error: 'Give a valid date in ?at=' });
-  const row = await run(req, async (c) => {
-    const id = (await c.query('SELECT user_id FROM student_profile WHERE username = $1', [req.params.username.toLowerCase()])).rows[0]?.user_id;
-    if (!id) return null;
-    return (await c.query('SELECT history_id, lower(valid_during) AS valid_from, upper(valid_during) AS valid_to, snapshot FROM profile_history WHERE user_id = $1 AND valid_during @> $2::timestamptz', [id, at.toISOString()])).rows[0] || { none: true };
-  });
-  if (!row) return res.status(404).json({ error: 'Profile not found.' });
-  if (row.none) return res.status(404).json({ error: 'No version existed at that moment.' });
-  res.json(row);
+  const p = await byUsername(req);
+  if (!p) return res.status(404).json({ error: 'Profile not found.' });
+  const h = await H().history.findOne({ user_id: p._id, valid_from: { $lte: at }, $or: [{ valid_to: null }, { valid_to: { $gt: at } }] });
+  if (!h) return res.status(404).json({ error: 'No version existed at that moment.' });
+  res.json({ history_id: h._id, valid_from: h.valid_from, valid_to: h.valid_to, snapshot: h.snapshot });
 }));
 
 // ---- endorsements ----
 r.post('/claims/:id/endorse', requireAuth('student', 'endorser'), wrap(async (req, res) => {
-  const out = await run(req, (c) => c.query('SELECT endorse_claim($1, $2) AS trust', [int(req.params.id), req.body?.comment || null]));
-  res.json({ ok: true, trust: out.rows[0].trust });
+  const claimId = oid(req.params.id);
+  const owner = claimId && await H().profiles.findOne({ 'skills.claim_id': claimId }, { projection: { _id: 1, is_public: 1 } });
+  if (!owner) throw httpErr(404, 'Skill claim not found.');
+  const me = oid(req.user.id);
+  if (owner._id.equals(me)) throw httpErr(403, 'You cannot endorse your own skill.');
+  if (!owner.is_public) throw httpErr(403, 'This profile is private.');
+  const comment = String(req.body?.comment || '').trim().slice(0, 300) || null;
+  const trust = await mutateProfile(owner._id, 'endorsement added', me, (p) => {
+    const c = p.skills.find((s) => s.claim_id.equals(claimId));
+    if (!c) throw httpErr(404, 'Skill claim not found.');
+    if (c.endorsements.some((e) => e.by_id.equals(me))) throw httpErr(409, 'You already endorsed this skill.');
+    c.endorsements.push({ endorsement_id: new ObjectId(), by_id: me, by: req.user.name, comment, at: new Date() });
+    return c;
+  });
+  res.json({ ok: true, trust: trust.trust });
 }));
 r.delete('/endorsements/:id', requireAuth('student', 'endorser'), wrap(async (req, res) => {
-  const { rowCount } = await run(req, (c) => c.query('DELETE FROM endorsement WHERE endorsement_id = $1', [int(req.params.id)]));
-  res.json({ ok: rowCount > 0 });
+  const id = oid(req.params.id); const me = oid(req.user.id);
+  const owner = id && await H().profiles.findOne({ 'skills.endorsements.endorsement_id': id }, { projection: { _id: 1 } });
+  if (!owner) return res.json({ ok: false });
+  const ok = await mutateProfile(owner._id, 'endorsement removed', me, (p) => {
+    let hit = false;
+    for (const s of p.skills) { const n = s.endorsements.length; s.endorsements = s.endorsements.filter((e) => !(e.endorsement_id.equals(id) && e.by_id.equals(me))); hit ||= n !== s.endorsements.length; }
+    return hit;
+  });
+  res.json({ ok });
 }));
 
 // ---- search: three modes, each backed by a different kind of index ----
+const card = { user_id: '$_id', full_name: 1, username: 1, headline: 1, university: 1, _id: 0 };
+const SIM = (qv) => ({ $multiply: [
+  { $reduce: { input: { $range: [0, 16] }, initialValue: 0, in: { $add: ['$$value', { $multiply: [{ $arrayElemAt: ['$embedding', '$$this'] }, { $arrayElemAt: [qv, '$$this'] }] }] } } },
+  { $add: [0.75, { $multiply: [0.25, { $min: [1, { $divide: ['$strength', 40] }] }] }] }] });
+
+export async function searchAi(q, limit) {
+  const qv = await embedQuery(q);
+  const mx = Math.max(...qv);
+  const dims = mx > 0 ? qv.map((x, i) => (x >= 0.5 * mx ? i + 1 : 0)).filter(Boolean) : [];
+  if (!dims.length) return { rows: [], interpreted: [] };
+  const rows = await H().profiles.aggregate([
+    { $match: { is_public: true, concepts: { $in: dims } } },                                      // multikey index shortlist
+    { $addFields: { score: SIM(qv) } },                                                            // cosine similarity inside the database
+    { $sort: { score: -1, _id: 1 } }, { $limit: limit },
+    { $project: { ...card, score: 1, top_skills: { $map: { input: { $slice: [{ $sortArray: { input: '$skills', sortBy: { trust: -1, level: -1 } } }, 5] }, as: 's', in: '$$s.skill' } } } },
+  ]).toArray();
+  const cats = await H().categories.find().toArray();
+  const interpreted = qv.map((x, i) => [x, i + 1]).filter(([x]) => x > 0).sort((a, b) => b[0] - a[0]).map(([, c]) => cats.find((k) => k._id === c)?.name);
+  return { rows, interpreted };
+}
+export async function searchSkill(q, minTrust, limit) {
+  const skill = await H().skills.findOne({ name_lc: q.toLowerCase() });
+  if (!skill) return { rows: [] };
+  const rows = await H().profiles.aggregate([
+    { $match: { is_public: true, skills: { $elemMatch: { skill_id: skill._id, trust: { $gte: minTrust } } } } },
+    { $addFields: { m: { $first: { $filter: { input: '$skills', cond: { $eq: ['$$this.skill_id', skill._id] } } } } } },
+    { $sort: { 'm.trust': -1, 'm.level': -1, _id: 1 } }, { $limit: limit },
+    { $project: { ...card, level: '$m.level', trust_score: '$m.trust' } },
+  ]).toArray();
+  return { rows };
+}
+export const nameFilter = (q) => {
+  const words = tokens(q.replace(/[^a-z0-9 ]/gi, ' ')).filter(Boolean);
+  return { is_public: true, $and: words.map((w) => ({ name_tokens: { $regex: `^${w.replace(/[.+*?^${}()|[\]\\]/g, '\\$&')}` } })) };
+};
+export async function searchName(q, limit) {
+  if (!tokens(q).length) return { rows: [] };
+  const rows = await H().profiles.find(nameFilter(q)).sort({ name_lc: 1, _id: 1 }).limit(limit).project(card).toArray();
+  return { rows };
+}
+
 r.get('/search', wrap(async (req, res) => {
   const mode = String(req.query.mode || 'ai');
   const q = String(req.query.q || '').trim().slice(0, 300);
   const limit = Math.min(48, int(req.query.limit, 24));
   if (!q) return res.json({ mode, ms: 0, results: [], interpreted: [] });
   const t0 = process.hrtime.bigint();
-  const out = await run(req, async (c) => {
-    if (mode === 'skill') return { rows: (await c.query('SELECT * FROM search_students_skill($1, $2, $3)', [q, Number(req.query.min_trust) || 0, limit])).rows };
-    if (mode === 'name') return { rows: (await c.query('SELECT * FROM search_students_name($1, $2)', [q, limit])).rows };
-    const rows = (await c.query('SELECT * FROM search_students_ai($1, $2)', [q, limit])).rows;
-    const interpreted = (await c.query(`SELECT sc.name FROM unnest(embed_query($1)) WITH ORDINALITY AS t(x, i) JOIN skill_category sc ON sc.category_id = t.i WHERE t.x > 0 ORDER BY t.x DESC`, [q])).rows.map((x) => x.name);
-    return { rows, interpreted };
-  });
+  const out = mode === 'skill' ? await searchSkill(q, Number(req.query.min_trust) || 0, limit) : mode === 'name' ? await searchName(q, limit) : await searchAi(q, limit);
   res.json({ mode, ms: Number(process.hrtime.bigint() - t0) / 1e6, results: out.rows, interpreted: out.interpreted || [] });
 }));
 
-// ---- recruiter shortlist ----
+// ---- recruiter shortlist (every query is filtered by the recruiter id from the token) ----
 r.get('/shortlist', requireAuth('recruiter'), wrap(async (req, res) => {
-  const { rows } = await run(req, (c) => c.query(`SELECT s.student_id, p.username, u.full_name, p.headline, p.university, s.note, s.created_at
-    FROM shortlist s JOIN student_profile p ON p.user_id = s.student_id JOIN app_user u ON u.user_id = s.student_id ORDER BY s.created_at DESC`));
-  res.json(rows);
+  res.json(await H().shortlists.aggregate([
+    { $match: { recruiter_id: oid(req.user.id) } },
+    { $lookup: { from: 'profiles', localField: 'student_id', foreignField: '_id', as: 'p' } }, { $unwind: '$p' },                  // a join
+    { $sort: { created_at: -1 } },
+    { $project: { _id: 0, student_id: 1, username: '$p.username', full_name: '$p.full_name', headline: '$p.headline', university: '$p.university', note: 1, created_at: 1 } },
+  ]).toArray());
 }));
 r.post('/shortlist', requireAuth('recruiter'), wrap(async (req, res) => {
-  await run(req, (c) => c.query('INSERT INTO shortlist (recruiter_id, student_id, note) VALUES (app_uid(), $1, $2) ON CONFLICT (recruiter_id, student_id) DO UPDATE SET note = EXCLUDED.note', [int(req.body?.student_id), req.body?.note || null]));
+  const sid = oid(req.body?.student_id);
+  const p = sid && await H().profiles.findOne({ _id: sid }, { projection: { is_public: 1 } });
+  if (!p || !p.is_public) throw httpErr(404, 'Student not found.');
+  await H().shortlists.updateOne({ recruiter_id: oid(req.user.id), student_id: sid }, { $set: { note: req.body?.note || null }, $setOnInsert: { created_at: new Date() } }, { upsert: true });
   res.json({ ok: true });
 }));
 r.delete('/shortlist/:studentId', requireAuth('recruiter'), wrap(async (req, res) => {
-  await run(req, (c) => c.query('DELETE FROM shortlist WHERE student_id = $1', [int(req.params.studentId)]));
+  await H().shortlists.deleteOne({ recruiter_id: oid(req.user.id), student_id: oid(req.params.studentId) });
   res.json({ ok: true });
 }));
 

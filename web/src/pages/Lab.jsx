@@ -27,11 +27,11 @@ function IndexLab() {
   const w = (ms) => `${Math.max(4, (ms / mx) * 100)}%`;
   return (
     <>
-      <Concept><b>Indexing + query optimisation.</b> The planner chooses a plan using statistics. We run the same query twice: once normally and once with indexes switched off using <code>SET LOCAL enable_indexscan = off</code>. Both are measured with <code>EXPLAIN (ANALYZE, BUFFERS)</code>.</Concept>
+      <Concept><b>Indexing + query optimisation.</b> MongoDB's query planner picks an index or reads the whole collection. We run the same query twice: normally, and forced to scan everything with <code>{'.hint({ $natural: 1 })'}</code>. The plan comes from <code>{'explain("executionStats")'}</code>: look at <code>totalDocsExamined</code>.</Concept>
       <div className="row" style={{ marginBottom: 16 }}>
-        {[['profile', 'B-tree: one profile'], ['skill', 'Covering index: best React students'], ['name', 'GIN trigram: partial name']].map(([id, l]) => <button key={id} className={`btn ${exp === id && out ? '' : 'ghost'}`} disabled={busy} onClick={() => go(id)}>{l}</button>)}
+        {[['profile', 'B-tree: one profile'], ['skill', 'Multikey: strong React students'], ['name', 'Multikey: name prefix'], ['covered', 'Covered query']].map(([id, l]) => <button key={id} className={`btn ${exp === id && out ? '' : 'ghost'}`} disabled={busy} onClick={() => go(id)}>{l}</button>)}
       </div>
-      {busy && <p className="muted">Running EXPLAIN ANALYZE on ~500,000 rows…</p>}
+      {busy && <p className="muted">Running explain() on 100,000 profile documents…</p>}
       {out && !busy && (
         <div className="card">
           <h3>{out.title}</h3><p className="muted small">{out.kind} · <code>{out.index}</code></p><p>{out.explain}</p><Code>{out.sql}</Code>
@@ -42,12 +42,13 @@ function IndexLab() {
               <div className="race-bar fast"><motion.div initial={{ width: 0 }} animate={{ width: w(out.withIndex.executionMs) }} transition={{ duration: 0.4 }}>{out.withIndex.executionMs} ms</motion.div></div></div>
           </div>
           <div className="verdict good">{out.speedup}× faster with the index</div>
-          <details style={{ marginTop: 14 }}><summary>Plan nodes</summary>
-            <table className="table"><thead><tr><th>Mode</th><th>Node</th><th>Relation / index</th><th>Rows</th><th>ms</th></tr></thead><tbody>
+          <p className="muted small" style={{ marginTop: 14 }}>Documents examined: <b>{out.withoutIndex.docsExamined.toLocaleString()}</b> without the index, <b>{out.withIndex.docsExamined.toLocaleString()}</b> with it (index keys read: {out.withIndex.keysExamined.toLocaleString()}).</p>
+          <details style={{ marginTop: 14 }}><summary>Plan stages</summary>
+            <table className="table"><thead><tr><th>Mode</th><th>Stage</th><th>Collection / index</th><th>Returned</th><th>ms</th></tr></thead><tbody>
               {[['without', out.withoutIndex], ['with', out.withIndex]].flatMap(([m, x]) => x.nodes.map((n, i) => <tr key={m + i}><td>{m}</td><td>{n.type}</td><td>{n.index || n.relation || ''}</td><td>{n.rows}</td><td>{n.ms}</td></tr>))}
             </tbody></table></details>
-          <details><summary>All indexes in the database</summary>
-            <table className="table"><thead><tr><th>Name</th><th>Definition</th><th>Size</th></tr></thead><tbody>{out.indexes.map((i) => <tr key={i.indexname}><td>{i.indexname}</td><td><code>{i.indexdef}</code></td><td>{i.size}</td></tr>)}</tbody></table></details>
+          <details><summary>All indexes on the profiles collection</summary>
+            <table className="table"><thead><tr><th>Name</th><th>Keys</th><th>Size</th></tr></thead><tbody>{out.indexes.map((i) => <tr key={i.indexname}><td>{i.indexname}</td><td><code>{i.indexdef}</code></td><td>{i.size}</td></tr>)}</tbody></table></details>
         </div>
       )}
     </>
@@ -62,7 +63,7 @@ function AcidLab() {
   const { busy, out, run } = useRun((mode) => api('/lab/transaction', { method: 'POST', body: { mode, crash, amount: 200 } }));
   return (
     <>
-      <Concept><b>Transactions &amp; ACID.</b> Moving 200 from Alice to Bob needs two UPDATEs. Without a transaction, a crash between them destroys money. With <code>BEGIN … COMMIT</code> the database undoes half-finished work (Atomicity) and a CHECK constraint protects Consistency.</Concept>
+      <Concept><b>Transactions &amp; ACID.</b> Moving 200 from Alice to Bob needs two updates. Without a transaction, a crash between them destroys money. With <code>{'session.startTransaction() … commitTransaction()'}</code> MongoDB undoes half-finished work (Atomicity) and a <code>$jsonSchema</code> validator (balance &gt;= 0) protects Consistency.</Concept>
       <label className="switch-row" style={{ marginBottom: 14 }}><input type="checkbox" checked={crash} onChange={(e) => setCrash(e.target.checked)} /> Simulate a crash between the two statements</label>
       <div className="row" style={{ marginBottom: 16 }}>
         <button className="btn danger" disabled={busy} onClick={() => run('naive').then(() => {})}>Without a transaction</button>
@@ -82,8 +83,8 @@ function LockLab() {
   const { busy, out, run } = useRun(() => api('/lab/locking', { method: 'POST' }));
   return (
     <>
-      <Concept><b>Locking.</b> Two real database connections (A and B) fight over the same row. Shared locks allow many readers, exclusive locks allow one writer. <code>NOWAIT</code> makes B fail instead of waiting, so we can see the refusal.</Concept>
-      <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Running 4 scenarios…' : 'Run the lock experiments'}</button>
+      <Concept><b>Locking.</b> Two real sessions (A and B) fight over the same <i>document</i>. MongoDB locks single documents: a second transaction on the same document fails fast with a <code>WriteConflict</code>, a plain write waits, readers are never blocked, and a version field gives you optimistic locking.</Concept>
+      <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Running 5 scenarios…' : 'Run the lock experiments'}</button>
       <div className="grid g2" style={{ marginTop: 16 }}>
         {out?.results.map((r, i) => (
           <motion.div key={r.title} className="card" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.12 }}>
@@ -102,13 +103,13 @@ function MvccLab() {
   const { busy, out, run } = useRun(() => api('/lab/mvcc', { method: 'POST' }));
   return (
     <>
-      <Concept><b>MVCC (versioning).</b> PostgreSQL never overwrites a row. An UPDATE writes a <i>new version</i> (see the changing <code>xmin</code>). Readers use a snapshot, so writers never block readers. The isolation level decides when a reader sees newer versions.</Concept>
+      <Concept><b>MVCC (versioning).</b> WiredTiger never overwrites a document in place: an update creates a <i>new version</i> (watch the counter <code>v</code> change). Readers use a snapshot, so writers never block readers. A transaction with <code>{'readConcern: snapshot'}</code> keeps seeing the same data until it ends.</Concept>
       <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Running…' : 'Run the snapshot experiment'}</button>
       <div className="grid g2" style={{ marginTop: 16 }}>
         {out && Object.entries(out).map(([level, steps]) => (
           <div key={level} className="card"><h3>{level}</h3>
             {steps.map((s, i) => <div key={i} className="step"><span className="n">{s.who}</span><div><code>{s.sql}</code><small>{s.result}</small></div></div>)}
-            <div className={`verdict ${level === 'REPEATABLE READ' ? 'good' : 'bad'}`}>{level === 'REPEATABLE READ' ? 'A kept seeing the same snapshot until it finished.' : 'A saw B\'s change in the middle of its transaction (non-repeatable read).'}</div></div>
+            <div className={`verdict ${level.startsWith('SNAPSHOT') ? 'good' : 'bad'}`}>{level.startsWith('SNAPSHOT') ? 'A kept seeing the same snapshot until it finished.' : 'A saw B\'s change between two reads (a non-repeatable read).'}</div></div>
         ))}
       </div>
     </>
@@ -120,14 +121,14 @@ function WalLab() {
   const { busy, out, run } = useRun(() => api('/lab/wal', { method: 'POST' }));
   return (
     <>
-      <Concept><b>Recovery &amp; durability (WAL).</b> Before a COMMIT returns, PostgreSQL writes the change to the Write-Ahead Log and flushes it to disk. After a crash it replays the log. We measure how many bytes one tiny UPDATE adds.</Concept>
-      <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Measuring…' : 'Commit one UPDATE and read the log position'}</button>
+      <Concept><b>Recovery &amp; durability (WAL).</b> A write with <code>j: true</code> only returns after WiredTiger has flushed its <b>journal</b> (the write-ahead log) to disk. After a crash MongoDB replays the journal from the last checkpoint; the replica set also keeps an <b>oplog</b>. We measure how many journal bytes one tiny update adds.</Concept>
+      <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Measuring…' : 'Write one update and read the log'}</button>
       {out && (
         <div className="card" style={{ marginTop: 16 }}>
-          <div className="grid g3"><div className="acct"><span className="muted small">LSN before</span><b style={{ fontSize: '1.1rem' }}>{out.before}</b></div><div className="acct"><span className="muted small">LSN after</span><b style={{ fontSize: '1.1rem' }}>{out.after}</b></div><div className="acct"><span className="muted small">WAL written</span><b>{out.bytes} bytes</b></div></div>
-          <h3 style={{ marginTop: 16 }}>Durability settings of this server</h3>
-          <table className="table"><tbody>{out.settings.map((s) => <tr key={s.name}><td><code>{s.name}</code></td><td>{s.setting}{s.unit ? ` ${s.unit}` : ''}</td></tr>)}</tbody></table>
-          <p className="muted small">For the live crash demo (kill -9 the server, restart, data survives) see <code>db/demo/04_recovery_and_wal.md</code>.</p></div>
+          <div className="grid g3"><div className="acct"><span className="muted small">Oplog before</span><b style={{ fontSize: '1.1rem' }}>{out.before}</b></div><div className="acct"><span className="muted small">Oplog after</span><b style={{ fontSize: '1.1rem' }}>{out.after}</b></div><div className="acct"><span className="muted small">Journal written</span><b>{out.bytes} bytes</b></div></div>
+          <h3 style={{ marginTop: 16 }}>Durability facts of this server</h3>
+          <table className="table"><tbody>{out.settings.map((s) => <tr key={s.name}><td><code>{s.name}</code></td><td>{s.setting}</td></tr>)}</tbody></table>
+          <p className="muted small">For the live crash demo (kill -9 mongod, restart, data survives) and backups with mongodump see <code>db/demo/recovery.md</code>.</p></div>
       )}
     </>
   );
@@ -135,29 +136,37 @@ function WalLab() {
 
 /* ---------- security ---------- */
 function RbacLab() {
-  const { user, toast } = useApp();
+  const { user } = useApp();
   const [log, setLog] = useState([]);
+  const db = useRun(() => api('/lab/security', { method: 'POST' }));
   const push = (e) => setLog((l) => [e, ...l]);
   const attempt = async (title, why, fn) => {
     try { const r = await fn(); push({ title, why, ok: true, msg: 'Allowed. ' + (r?.error || '') }); }
     catch (e) { push({ title, why, ok: false, msg: `${e.status || ''} ${e.message}` }); }
   };
   const tests = [
-    ['Read the admin audit log', 'Only role sl_admin has SELECT on audit_log.', () => api('/admin/audit')],
-    ['Shortlist a student', 'Only recruiters own shortlist rows (row-level security).', () => api('/shortlist', { method: 'POST', body: { student_id: 1 } })],
-    ['Endorse my own skill', 'Self-endorsement is rejected by the database function.', async () => {
+    ['Read the admin audit log', 'The API only lets the admin role read it.', () => api('/admin/audit')],
+    ['Shortlist a student', 'Only recruiters have a shortlist.', async () => { const s = await api('/search?mode=skill&q=React&limit=1'); return api('/shortlist', { method: 'POST', body: { student_id: s.results[0].user_id } }); }],
+    ['Endorse my own skill', 'The endorsement service rejects self-endorsement.', async () => {
       const p = await api('/me/profile'); if (!p.skills.length) throw new Error('Add a skill first.');
       return api(`/claims/${p.skills[0].claim_id}/endorse`, { method: 'POST', body: {} });
     }],
-    ['Open a private profile', 'Row-level security hides non-public profiles from other users.', () => api('/profiles/this-user-does-not-exist')],
+    ['Open a profile that does not exist or is private', 'Private profiles are hidden from everyone except their owner and the admin.', () => api('/profiles/this-user-does-not-exist')],
   ];
   return (
     <>
-      <Concept><b>Role-based access control.</b> The API does not decide permissions. Each request runs as a PostgreSQL role (<code>SET LOCAL ROLE</code>), and the database enforces <b>column-level GRANTs</b> and <b>row-level security</b>. Logged in as <b>{user.role}</b>, try forbidden actions:</Concept>
+      <Concept><b>Security in two layers.</b> MongoDB has no row-level security, so we split the job. <b>The database</b> enforces real users with custom roles, read-only views and schema validators (button below). <b>The API</b> enforces "who owns this document" using the signed login token (second panel). Logged in as <b>{user.role}</b>.</Concept>
+      <button className="btn" disabled={db.busy} onClick={() => db.run()}>{db.busy ? 'Connecting as three database users…' : 'Test the database users and roles'}</button>
+      <div className="grid g2" style={{ marginTop: 16 }}>
+        {db.out?.map((l, i) => <motion.div key={i} className="card" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }}>
+          <b>{l.title}</b> <span className="label">{l.who}</span><Code>{l.cmd}</Code>
+          <div className={`verdict ${l.ok ? 'good' : 'bad'}`}>{l.blocked ? 'Blocked by MongoDB. ' : ''}{l.msg}</div><p className="muted small" style={{ margin: '8px 0 0' }}>{l.why}</p></motion.div>)}
+      </div>
+      <h3 style={{ marginTop: 28 }}>API-level rules</h3>
       <div className="row">{tests.map(([t, w, f]) => <button key={t} className="btn ghost" onClick={() => attempt(t, w, f)}>{t}</button>)}</div>
       <div className="grid" style={{ marginTop: 16 }}>
         {log.map((l, i) => <motion.div key={i} className="card" initial={{ opacity: 0, x: -20 }} animate={{ opacity: 1, x: 0 }}><b>{l.title}</b><div className={`verdict ${l.ok ? 'good' : 'bad'}`}>{l.ok ? 'Allowed. ' : 'Blocked. '}{l.msg}</div><p className="muted small" style={{ margin: '8px 0 0' }}>{l.why}</p></motion.div>)}
-        {!log.length && <p className="muted">Tip: log out and in as a different role (Landing page → demo accounts) to see different results.</p>}
+        {!log.length && <p className="muted">Tip: log out and in as a different role (Landing page, demo accounts) to see different results.</p>}
       </div>
     </>
   );
@@ -169,7 +178,7 @@ export default function Lab() {
   return (
     <Page>
       <span className="label">Advanced DBMS</span><h1 style={{ marginTop: 18 }}>Database <span className="it">lab.</span></h1>
-      <p className="muted">Every advanced database concept used in this project, running live against the real database. Each button talks to PostgreSQL.</p>
+      <p className="muted">Every advanced database concept used in this project, running live against the real database. Each button talks to MongoDB.</p>
       <div className="lab-tabs">{TABS.map(([id, l]) => <button key={id} className={tab === id ? 'on' : ''} onClick={() => setTab(id)}>{l}</button>)}</div>
       <View key={tab} />
     </Page>

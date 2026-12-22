@@ -8,7 +8,7 @@ import { Empty, Icon, Page, Tilt, TrustBar, initials } from '../components/ui.js
 const MODES = [
   ['ai', 'AI search', 'Describe who you need in plain words'],
   ['skill', 'By skill', 'Exact skill + minimum trust'],
-  ['name', 'By name', 'Partial names (trigram index)'],
+  ['name', 'By name', 'Name prefixes (word index)'],
 ];
 const IDEAS = ['someone who can build a mobile app', 'data person who loves machine learning', 'designer with strong UX skills', 'backend engineer, cloud and databases', 'cybersecurity enthusiast'];
 

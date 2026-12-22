@@ -3,7 +3,7 @@ import jwt from 'jsonwebtoken';
 const SECRET = process.env.JWT_SECRET || 'dev-secret-change-me';
 
 export const sign = (u) =>
-  jwt.sign({ id: Number(u.user_id), role: u.role, name: u.full_name, username: u.username || null }, SECRET, { expiresIn: '7d' });
+  jwt.sign({ id: String(u._id), role: u.role, name: u.full_name, username: u.username || null }, SECRET, { expiresIn: '7d' });
 
 /** Attaches req.user when a valid token is present; never rejects. */
 export function authOptional(req, _res, next) {
