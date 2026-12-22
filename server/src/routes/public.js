@@ -92,19 +92,37 @@ const SIM = (qv) => ({ $multiply: [
   { $add: [0.75, { $multiply: [0.25, { $min: [1, { $divide: ['$strength', 40] }] }] }] }] });
 
 export async function searchAi(q, limit) {
-  const qv = await embedQuery(q);
+  const { qv, skillIds, skillNames, words } = await embedQuery(q);
   const mx = Math.max(...qv);
   const dims = mx > 0 ? qv.map((x, i) => (x >= 0.5 * mx ? i + 1 : 0)).filter(Boolean) : [];
-  if (!dims.length) return { rows: [], interpreted: [] };
-  const rows = await H().profiles.aggregate([
-    { $match: { is_public: true, concepts: { $in: dims } } },                                      // multikey index shortlist
-    { $addFields: { score: SIM(qv) } },                                                            // cosine similarity inside the database
-    { $sort: { score: -1, _id: 1 } }, { $limit: limit },
-    { $project: { ...card, score: 1, top_skills: { $map: { input: { $slice: [{ $sortArray: { input: '$skills', sortBy: { trust: -1, level: -1 } } }, 5] }, as: 's', in: '$$s.skill' } } } },
-  ]).toArray();
   const cats = await H().categories.find().toArray();
-  const interpreted = qv.map((x, i) => [x, i + 1]).filter(([x]) => x > 0).sort((a, b) => b[0] - a[0]).map(([, c]) => cats.find((k) => k._id === c)?.name);
-  return { rows, interpreted };
+  const catNames = qv.map((x, i) => [x, i + 1]).filter(([x]) => x > 0).sort((a, b) => b[0] - a[0]).map(([, c]) => cats.find((k) => k._id === c)?.name);
+  if (!dims.length && !skillIds.length) return textFallback(words, limit);
+  const hasSkills = skillIds.length > 0;
+  // how well does this person cover the NAMED skills? each one counts 0.5 for having it + up to 0.3 for level + up to 0.2 for trust
+  const matched = { $filter: { input: '$skills', cond: { $in: ['$$this.skill_id', skillIds] } } };
+  const skillScore = { $min: [1, { $divide: [{ $sum: { $map: { input: '$m', as: 's', in: { $add: [0.5, { $multiply: [0.3, { $divide: ['$$s.level', 5] }] }, { $multiply: [0.2, { $divide: ['$$s.trust', 100] }] }] } } } }, skillIds.length || 1] }] };
+  const rows = await H().profiles.aggregate([
+    { $match: { is_public: true, $or: [...(dims.length ? [{ concepts: { $in: dims } }] : []), ...(hasSkills ? [{ 'skills.skill_id': { $in: skillIds } }] : [])] } },   // two multikey indexes
+    { $addFields: { m: matched, sim: SIM(qv) } },                                                  // cosine similarity inside the database
+    { $addFields: { score: hasSkills ? { $add: [{ $multiply: [0.35, '$sim'] }, { $multiply: [0.65, skillScore] }] } : '$sim' } },
+    { $sort: { score: -1, _id: 1 } }, { $limit: limit },
+    { $project: { ...card, score: 1, top_skills: { $slice: [{ $concatArrays: [{ $map: { input: '$m', as: 's', in: '$$s.skill' } },
+      { $map: { input: { $slice: [{ $sortArray: { input: { $filter: { input: '$skills', cond: { $not: [{ $in: ['$$this.skill_id', skillIds] }] } } }, sortBy: { trust: -1, level: -1 } } }, 5] }, as: 's', in: '$$s.skill' } }] }, 5] } } },
+  ]).toArray();
+  return { rows, interpreted: [...skillNames, ...catNames] };
+}
+/** Nothing in the dictionary matched: look for the words in headlines, bios and skill names instead of returning nothing. */
+async function textFallback(words, limit) {
+  const ws = words.filter((w) => w.length >= 3).slice(0, 4);
+  if (!ws.length) return { rows: [], interpreted: [] };
+  const re = (w) => new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
+  const rows = await H().profiles.aggregate([
+    { $match: { is_public: true, $and: ws.map((w) => ({ $or: [{ headline: re(w) }, { bio: re(w) }, { 'skills.skill': re(w) }] })) } },
+    { $sort: { strength: -1, _id: 1 } }, { $limit: limit },
+    { $project: { ...card, top_skills: { $map: { input: { $slice: [{ $sortArray: { input: '$skills', sortBy: { trust: -1, level: -1 } } }, 5] }, as: 's', in: '$$s.skill' } } } },
+  ]).toArray();
+  return { rows, interpreted: [`text match: ${ws.join(', ')}`] };
 }
 export async function searchSkill(q, minTrust, limit) {
   const skill = await H().skills.findOne({ name_lc: q.toLowerCase() });

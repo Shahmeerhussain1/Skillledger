@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { AnimatePresence, motion } from 'framer-motion';
+import { motion } from 'framer-motion';
 import { api } from '../api.js';
 import { useApp } from '../state.jsx';
 import SkillGalaxy from '../components/SkillGalaxy.jsx';
@@ -25,8 +25,7 @@ export default function Dashboard() {
     <Page>
       <div className="dash">
         <aside className="side card">{TABS.map(([id, ico, label]) => <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}><span>{ico}</span>{label}</button>)}</aside>
-        <AnimatePresence mode="wait">
-          <motion.div key={tab} initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.25 }} style={{ minWidth: 0 }}>
+          <motion.div key={tab} initial={{ opacity: 0, y: 10 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.25 }} style={{ minWidth: 0 }}>
             {tab === 'overview' && <Overview {...ctx} go={setTab} />}
             {tab === 'skills' && <Skills {...ctx} />}
             {tab === 'projects' && <ProjectsTab {...ctx} />}
@@ -36,7 +35,6 @@ export default function Dashboard() {
             {tab === 'match' && <Match {...ctx} />}
             {tab === 'settings' && <Settings {...ctx} />}
           </motion.div>
-        </AnimatePresence>
       </div>
     </Page>
   );

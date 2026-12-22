@@ -72,13 +72,27 @@ export function newClaim(skill, level) {
 }
 
 // ---- AI search helpers ----
+const STOP = new Set('a an and are as at be but by can could do does for from get has have i in is it its looking me my need needs of on or our person people someone somebody student students that the their them they this to want we who will with would you your good best strong skilled experienced expert experts who knows know knowing able build builds built make makes work works working find show give'.split(' '));
+/** Words of a search phrase, without filler words, plus 1-3 word phrases ("machine learning") and singular forms ("apps" -> "app"). */
+export function searchTerms(text) {
+  const words = (String(text).toLowerCase().match(/[a-z0-9#+.]+/g) || []).map((w) => w.replace(/^\.+|\.+$/g, '')).filter(Boolean);
+  const keep = words.filter((w) => !STOP.has(w));
+  const forms = (w) => { const f = [w]; if (w.length > 3 && w.endsWith('ies')) f.push(`${w.slice(0, -3)}y`); else if (w.length > 3 && w.endsWith('s') && !w.endsWith('ss')) f.push(w.slice(0, -1)); return f; };
+  const grams = new Set();
+  for (let n = 1; n <= 3; n++) for (let i = 0; i + n <= keep.length; i++) { const slice = keep.slice(i, i + n); if (n === 1) forms(slice[0]).forEach((x) => grams.add(x)); else { grams.add(slice.join(' ')); if (n === 2) forms(slice[1]).forEach((x) => grams.add(`${slice[0]} ${x}`)); } }
+  return { words: keep, grams: [...grams] };
+}
+
+/** Turns a phrase into (1) a 16-number category fingerprint and (2) the exact skills it names. */
 export async function embedQuery(text) {
-  const toks = tokens(text);
-  if (!toks.length) return new Array(16).fill(0);
-  const rows = await H().aliases.find({ alias: { $in: toks } }).toArray();
+  const { grams, words } = searchTerms(text);
   const v = new Array(16).fill(0);
-  for (const r of rows) v[r.category_id - 1] += r.weight;
-  return normalize(v);
+  if (!grams.length) return { qv: normalize(v), skillIds: [], skillNames: [], words };
+  const rows = await H().aliases.find({ alias: { $in: grams } }).toArray();
+  const skillIds = new Set();
+  for (const r of rows) { v[r.category_id - 1] += r.weight; if (r.skill_id != null) skillIds.add(r.skill_id); }
+  const names = skillIds.size ? (await H().skills.find({ _id: { $in: [...skillIds] } }).project({ name: 1 }).toArray()).map((s) => s.name) : [];
+  return { qv: normalize(v), skillIds: [...skillIds], skillNames: names, words };
 }
 
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

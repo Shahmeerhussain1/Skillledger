@@ -31,7 +31,7 @@ function IndexLab() {
       <div className="row" style={{ marginBottom: 16 }}>
         {[['profile', 'B-tree: one profile'], ['skill', 'Multikey: strong React students'], ['name', 'Multikey: name prefix'], ['covered', 'Covered query']].map(([id, l]) => <button key={id} className={`btn ${exp === id && out ? '' : 'ghost'}`} disabled={busy} onClick={() => go(id)}>{l}</button>)}
       </div>
-      {busy && <p className="muted">Running explain() on 100,000 profile documents…</p>}
+      {busy && <p className="muted">Running explain() on every profile document…</p>}
       {out && !busy && (
         <div className="card">
           <h3>{out.title}</h3><p className="muted small">{out.kind} · <code>{out.index}</code></p><p>{out.explain}</p><Code>{out.sql}</Code>

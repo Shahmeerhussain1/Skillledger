@@ -36,7 +36,7 @@ export default function Landing() {
   return (
     <Page>
       <section className="hero">
-        <div className="metaline label"><span>MongoDB 9</span><span>100,000 profiles</span><span>Verified skills</span></div>
+        <div className="metaline label"><span>MongoDB Atlas</span><span>Thousands of profiles</span><span>Verified skills</span></div>
         <h1><SplitText text="Skills, with receipts." italic={[2]} delay={0.15} /></h1>
         <div className="hero-sub">
           <p>SkillLedger is a student profile where every skill is backed by evidence, endorsed by people who know the work, and scored by the database. Recruiters find talent by meaning. Students leave with a CV and a portfolio site.</p>

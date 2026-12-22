@@ -42,7 +42,7 @@ app.use((err, _req, res, _next) => {
 });
 
 await startAudit();
-const port = process.env.PORT || 7000;
+const port = process.env.PORT || 4000;
 const server = app.listen(port, () => console.log(`SkillLedger API (MongoDB) listening on http://localhost:${port}`));
 const bye = async () => { server.close(); await stopAudit(); await client.close(); process.exit(0); };
 process.on('SIGINT', bye); process.on('SIGTERM', bye);

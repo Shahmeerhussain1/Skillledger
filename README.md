@@ -28,7 +28,7 @@ npm install
 npm run db:check          # tells you exactly what to fix if something is wrong
 npm run db:setup          # loads the data into the cloud (about 1 minute for 5,000 students)
 cd ../web && npm install && npm run build
-cd ../server && npm start # open http://localhost:7000
+cd ../server && npm start # open http://localhost:4000
 npm test                  # 49 end-to-end checks (run "npm run db:reset" first if you ran it before)
 ```
 

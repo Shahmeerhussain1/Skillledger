@@ -38,7 +38,7 @@ export default function Explore() {
   return (
     <Page>
       <span className="label">Explore</span><h1 style={{ marginTop: 18 }}>Find <span className="it">real talent.</span></h1>
-      <p className="muted">Search 100,000 students. Skills shown here are backed by evidence and endorsements.</p>
+      <p className="muted">Search every public student profile. Skills shown here are backed by evidence and endorsements.</p>
       <div className="card search-bar">
         <input className="big" autoFocus value={q} onChange={(e) => setQ(e.target.value)} placeholder={mode === 'ai' ? 'e.g. someone who can build a mobile app…' : mode === 'skill' ? 'e.g. React' : 'e.g. hassan kh'} />
         <div className="seg">{MODES.map(([id, label]) => <button key={id} className={mode === id ? 'on' : ''} onClick={() => setMode(id)} title={MODES.find((m) => m[0] === id)[2]}>{label}</button>)}</div>

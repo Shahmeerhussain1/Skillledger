@@ -1,5 +1,5 @@
 // End-to-end API test.  Start the server first, then:  npm test
-const BASE = process.env.API || 'http://localhost:7000/api';
+const BASE = process.env.API || 'http://localhost:4000/api';
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? '  ✔' : '  ✘ FAIL'}  ${name}${cond ? '' : '  ' + extra}`); };
 
@@ -81,6 +81,9 @@ console.log('\nRegistration');
 const uname = 'smoke' + Date.now().toString(36);
 const reg = await call('POST', '/auth/register', { email: uname + '@test.dev', password: 'secret12', full_name: 'Smoke Tester', role: 'student', username: uname });
 ok(reg.status === 200 && reg.json.token, 'new student can register');
+const reg2 = await call('POST', '/auth/register', { email: uname + 'b@other.dev', password: 'secret12', full_name: 'Smoke Twin', role: 'student' });
+const reg3 = await call('POST', '/auth/register', { email: uname + 'c@other.dev', password: 'secret12', full_name: 'Smoke Twin', role: 'student', username: uname });
+ok(reg2.status === 200 && reg3.status === 200 && reg3.json.user.username !== uname, `more students can register, and a taken username gets a number (${reg3.json.user?.username})`);
 ok((await call('POST', '/auth/register', { email: uname + '@test.dev', password: 'secret12', full_name: 'Dup', username: uname + '2' })).status === 409, 'duplicate e-mail rejected');
 ok((await call('POST', '/auth/register', { email: 'a@b.dev', password: 'secret12', full_name: 'Admin?', role: 'admin' })).status === 400, 'cannot self-register as admin');
 const newProfile = (await call('GET', '/me/profile', null, reg.json.token)).json;

@@ -149,7 +149,7 @@ export const Empty = ({ children }) => <div className="empty"><span className="e
 
 export function Page({ children, className = '' }) {
   return (
-    <motion.main className={`page ${className}`} initial={{ opacity: 0, y: 18 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -10 }} transition={{ duration: 0.7, ease: [0.16, 1, 0.3, 1] }}>
+    <motion.main className={`page ${className}`} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.4, ease: [0.16, 1, 0.3, 1] }}>
       {children}
     </motion.main>
   );

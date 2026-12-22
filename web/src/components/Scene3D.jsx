@@ -64,8 +64,9 @@ function Rig({ children }) {
 
 export default function Scene3D() {
   const { theme, sceneOn } = useApp();
-  const [gen, setGen] = useState(0);   // bumping this rebuilds the canvas after the browser drops the WebGL context
-  if (!sceneOn) return null;
+  const [gen, setGen] = useState(0);
+  const lost = useRef(0);   // bumping this rebuilds the canvas after the browser drops the WebGL context
+  if (!sceneOn || gen > 2) return null;      // after three lost contexts the browser cannot afford the scene: show the plain background
   return (
     <div className="scene3d" aria-hidden="true">
       <Canvas key={`${theme.id}-${gen}`} camera={{ position: [0, 0, 8], fov: 45 }} dpr={[1, 1.25]} gl={{ alpha: true, antialias: false, powerPreference: 'low-power' }}

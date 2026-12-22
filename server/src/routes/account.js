@@ -13,22 +13,37 @@ r.post('/auth/register', wrap(async (req, res) => {
   if (!email || !password || !full_name) return res.status(400).json({ error: 'Email, password and name are required.' });
   if (password.length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
   if (!['student', 'endorser', 'recruiter'].includes(role)) return res.status(400).json({ error: 'Choose student, teacher or recruiter.' });
-  const uname = (username || email.split('@')[0]).toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 40);
-  if (role === 'student' && uname.length < 3) return res.status(400).json({ error: 'Username needs at least 3 letters or digits.' });
+  const base = (username || email.split('@')[0]).toLowerCase().replace(/[^a-z0-9._-]/g, '').slice(0, 40);
+  if (role === 'student' && base.length < 3) return res.status(400).json({ error: 'Username needs at least 3 letters or digits.' });
   const name = full_name.trim();
-  const user = { _id: new ObjectId(), email: email.toLowerCase().trim(), password_hash: await bcrypt.hash(password, 10), full_name: name, role, created_at: new Date() };
+  const mail = String(email).toLowerCase().trim();
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return res.status(400).json({ error: 'That does not look like an email address.' });
+  if (await H().users.findOne({ email: mail }, { projection: { _id: 1 } })) return res.status(409).json({ error: 'That email is already registered. Try logging in instead.' });
+  const user = { _id: new ObjectId(), email: mail, password_hash: await bcrypt.hash(password, 10), full_name: name, role, created_at: new Date() };
+  // The form has no username box, so it is derived from the email. If it is taken we add a number instead of failing.
+  let uname = base;
+  if (role === 'student') {
+    const taken = new Set((await H().profiles.find({ username: { $regex: `^${base.replace(/[.]/g, '\\.')}[0-9]*$` } }).project({ username: 1 }).limit(500).toArray()).map((x) => x.username));
+    for (let n = 2; taken.has(uname); n++) uname = `${base}${n}`;
+  }
   // user + profile + first history version are created together or not at all
-  await withTxn(async (session) => {
+  for (let attempt = 0; ; attempt++) {
+   try { await withTxn(async (session) => {
     const { users, profiles, history } = H();
     await users.insertOne(user, { session });
     if (role === 'student') {
       const p = recompute({ _id: user._id, username: uname, full_name: name, name_lc: name.toLowerCase(), name_tokens: nameTokens(name), headline: null, bio: null, university: null,
         location: { city: null, country: null }, is_public: true, theme: 'aurora', settings: {}, skills: [], projects: [], items: [], rev: 1, updated_at: new Date(), last_change: { actor: user._id, reason: 'registered' } });
       await profiles.insertOne(p, { session });
-      const { _id, ...api } = toApi(p);
-      await history.insertOne({ user_id: _id, snapshot: { user_id: _id, ...api }, valid_from: new Date(), valid_to: null, reason: 'registered' }, { session });
+      await history.insertOne({ user_id: user._id, snapshot: toApi(p), valid_from: new Date(), valid_to: null, reason: 'registered' }, { session });
     }
-  });
+   }); break; }
+   catch (e) {
+     const dupUser = e.code === 11000 && /username/.test(`${e.message} ${JSON.stringify(e.keyPattern || {})}`);
+     if (dupUser && attempt < 5) { uname = `${base}${Math.floor(100 + Math.random() * 9000)}`; continue; }     // someone took it a moment ago
+     throw e;
+   }
+  }
   const u = { ...user, username: role === 'student' ? uname : null };
   res.json({ token: sign(u), user: { id: user._id, name, role, username: u.username } });
 }));

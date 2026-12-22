@@ -46,7 +46,7 @@ export const httpErr = (status, message) => Object.assign(new Error(message), { 
 export function httpError(e) {
   switch (e.code) {
     case 11000: {
-      const k = Object.keys(e.keyPattern || {})[0] || '';
+      const k = Object.keys(e.keyPattern || {})[0] || (/email/.test(e.message) ? 'email' : /username/.test(e.message) ? 'username' : '');
       return { status: 409, message: k === 'email' ? 'That email is already registered.' : k === 'username' ? 'That username is taken.' : 'That already exists.', code: 'duplicate' };
     }
     case 121: return { status: 400, message: 'Document validation failed: a value is outside the allowed range or type.', code: 'validation' };
