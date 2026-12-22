@@ -4,7 +4,7 @@ import { AnimatePresence } from 'framer-motion';
 import { useApp } from './state.jsx';
 import Navbar from './components/Navbar.jsx';
 import ThemePicker from './components/ThemePicker.jsx';
-import { CursorGlow, Spinner, Toasts } from './components/ui.jsx';
+import { Spinner, Toasts } from './components/ui.jsx';
 import Landing from './pages/Landing.jsx';
 
 const Scene3D = lazy(() => import('./components/Scene3D.jsx'));
@@ -30,7 +30,6 @@ export default function App() {
     <div className="app" data-theme={theme.id} data-home={loc.pathname === '/' ? '' : undefined}>
       <div className="bg-gradient" />
       <Suspense fallback={null}><Scene3D /></Suspense>
-      <CursorGlow />
       <Navbar />
       <Suspense fallback={<Spinner />}>
         <AnimatePresence mode="wait">

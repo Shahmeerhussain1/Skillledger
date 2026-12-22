@@ -1,4 +1,4 @@
-// Change stream -> append-only audit log. This is MongoDB's answer to "AFTER INSERT/UPDATE/DELETE triggers":
+// Change stream -> capped (fixed-size, rolling) audit log. This is MongoDB's answer to "AFTER INSERT/UPDATE/DELETE triggers":
 // the database announces every change, and this listener writes one row per change into a capped collection.
 import { H } from './db.js';
 

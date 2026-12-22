@@ -100,10 +100,10 @@ function Skills({ p, reload, toast }) {
     <div className="grid" style={{ gap: 18 }}>
       <div className="card">
         <h3>Claim a new skill</h3>
-        <div className="row"><div className="grow" style={{ position: 'relative' }}>
+        <div className="row"><div className="grow">
           <input value={add.q} onChange={(e) => setAdd({ ...add, q: e.target.value })} placeholder="Type a skill, e.g. React, Docker, Figma…" />
           {!!add.q && (
-            <div className="card" style={{ position: 'absolute', zIndex: 5, left: 0, right: 0, top: '110%', padding: 8, background: 'var(--surface-solid)' }}>
+            <div style={{ marginTop: 10, padding: 8, border: '1px solid var(--line)', background: 'var(--surface-solid, var(--bg2))' }}>
               {matches.map((m) => <button key={m.skill_id} className="btn ghost sm" style={{ width: '100%', justifyContent: 'flex-start', marginBottom: 4 }} onClick={() => claim({ skill_id: m.skill_id })}><span className="cat-dot" style={{ background: catColor(m.category_id) }} /> {m.name} <span className="muted">· {m.category}</span></button>)}
               {!matches.length && (
                 <div className="row"><span className="muted small">Not in the catalogue. Create it in:</span>

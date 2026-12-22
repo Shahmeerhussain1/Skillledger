@@ -144,21 +144,6 @@ export function Toasts() {
   );
 }
 
-// Custom cursor: a dot that follows exactly and a ring that trails and grows over interactive elements.
-export function CursorGlow() {
-  const dot = useRef(), ring = useRef();
-  useEffect(() => {
-    if (window.matchMedia?.('(pointer: coarse)').matches) return;
-    let x = 0, y = 0, rx = 0, ry = 0, raf;
-    const m = (e) => { if (!dot.current.style.opacity) { dot.current.style.opacity = 1; ring.current.style.opacity = 1; } x = e.clientX; y = e.clientY; dot.current.style.transform = `translate(${x}px, ${y}px)`; const hot = e.target.closest?.('a, button, input, select, textarea, [role=button], .spot-link'); ring.current.classList.toggle('hot', !!hot); };
-    const loop = () => { rx += (x - rx) * 0.16; ry += (y - ry) * 0.16; ring.current.style.transform = `translate(${rx}px, ${ry}px)`; raf = requestAnimationFrame(loop); };
-    window.addEventListener('mousemove', m); loop();
-    document.documentElement.classList.add('has-cursor');
-    return () => { window.removeEventListener('mousemove', m); cancelAnimationFrame(raf); document.documentElement.classList.remove('has-cursor'); };
-  }, []);
-  return <><div ref={ring} className="cur-ring" aria-hidden="true" /><div ref={dot} className="cur-dot" aria-hidden="true" /></>;
-}
-
 export const Spinner = ({ label = 'Loading' }) => <div className="spinner-wrap"><div className="spinner" /><span className="label">{label}</span></div>;
 export const Empty = ({ children }) => <div className="empty"><span className="empty-rule" /><p>{children}</p></div>;
 

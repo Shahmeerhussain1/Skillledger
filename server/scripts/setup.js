@@ -1,72 +1,45 @@
-// One-time (re)build of the whole MongoDB side of SkillLedger.
-//   node scripts/setup.js            create everything and load the data
-//   node scripts/setup.js --reset    drop the skillledger database first
-// Steps: replica set -> root user -> custom roles + users -> collections with $jsonSchema validators
-//        -> catalogue -> demo accounts -> bulk students -> indexes (after loading, it is faster) -> views.
+// Loads SkillLedger into your CLOUD MongoDB (Atlas). Nothing is installed or started locally.
+//   npm run db:setup                 create collections, catalogue, demo accounts, students, indexes, view
+//   npm run db:setup -- --reset      empty the SkillLedger collections first, then rebuild
+//   npm run db:setup -- --students 20000   choose how many students to generate (default 5000)
+// It only needs MONGODB_URI in server/.env and a database user that can read and write.
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { MongoClient, ObjectId } from 'mongodb';
+import { explainConnectError } from '../src/db.js';
 import bcrypt from 'bcryptjs';
 import { recompute, nameTokens } from '../src/lib/scoring.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const catalog = JSON.parse(fs.readFileSync(path.join(here, '../../db/catalog.json'), 'utf8'));
-const PORT = process.env.MONGO_PORT || '27017';
-const DB = process.env.MONGO_DB || 'skillledger';
-const N = Number(process.env.SEED_STUDENTS || 100000);
-const TEACHERS = Math.max(5, Math.min(300, Math.floor(N / 500)));
-const PW = { root: 'skillledger_root', app: 'skillledger_app', reader: 'skillledger_reader', auditor: 'skillledger_auditor' };
+const URI = process.env.MONGODB_URI;
+if (!URI) { console.error('MONGODB_URI is missing. Copy server/.env.example to server/.env and paste your Atlas connection string.'); process.exit(1); }
+const flag = (n) => { const i = process.argv.indexOf(n); return i > -1 ? process.argv[i + 1] : undefined; };
+const uriDb = (() => { try { return decodeURIComponent(new URL(URI.replace(/^mongodb(\+srv)?:/, 'http:')).pathname.slice(1)); } catch { return ''; } })();
+const DB = process.env.MONGO_DB || uriDb || 'skillledger';
+const N = Number(flag('--students') || process.env.SEED_STUDENTS || 5000);
+const TEACHERS = Math.max(10, Math.min(300, Math.floor(N / 500)));
 const reset = process.argv.includes('--reset');
 const log = (m) => console.log(`[setup] ${m}`);
-const direct = `directConnection=true`;
-
-// ---------------------------------------------------------------- 1. replica set + root user
-async function bootstrap() {
-  let c = new MongoClient(`mongodb://127.0.0.1:${PORT}/?${direct}`, { serverSelectionTimeoutMS: 8000 });
-  await c.connect();
-  try { await c.db('admin').command({ replSetGetStatus: 1 }); }
-  catch (e) {
-    if (e.code === 94 || e.codeName === 'NotYetInitialized' || e.code === 13) {
-      try { await c.db('admin').command({ replSetInitiate: { _id: 'rs0', members: [{ _id: 0, host: `127.0.0.1:${PORT}` }] } }); log('replica set rs0 initiated'); }
-      catch (e2) { if (e2.code !== 23 && e2.code !== 13) throw e2; }
-    } else throw e;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** Cloud networks hiccup. Retry a few times before giving up. */
+async function retry(label, fn, tries = 5) {
+  for (let i = 1; ; i++) {
+    try { return await fn(); }
+    catch (e) { if (i >= tries || e.code === 11000 || e.code === 121) throw e; log(`  ${label} failed (${e.message.slice(0, 80)}), retry ${i}/${tries - 1}...`); await sleep(1500 * i); }
   }
-  for (let i = 0; i < 60; i++) { const h = await c.db('admin').command({ hello: 1 }); if (h.isWritablePrimary) break; await new Promise((r) => setTimeout(r, 500)); }
-  try { await c.db('admin').command({ createUser: 'sl_root', pwd: PW.root, roles: [{ role: 'root', db: 'admin' }] }); log('root user created (localhost exception)'); }
-  catch (e) { if (e.code !== 51003 && e.code !== 13) throw e; }
-  await c.close();
-  c = new MongoClient(`mongodb://sl_root:${PW.root}@127.0.0.1:${PORT}/?authSource=admin&${direct}&replicaSet=rs0`, { writeConcern: { w: 1 } });
-  await c.connect();
-  return c;
 }
 
-// ---------------------------------------------------------------- 2. roles and users
-const APP_COLLS = ['users', 'profiles', 'profile_history', 'skills', 'categories', 'skill_aliases', 'shortlists', 'lab_ledger', 'counters'];
-async function roles(admin) {
-  const upsertRole = async (role, privileges) => {
-    try { await admin.command({ createRole: role, privileges, roles: [] }); }
-    catch (e) { if (e.code === 51002) await admin.command({ updateRole: role, privileges, roles: [] }); else throw e; }
-  };
-  const upsertUser = async (user, pwd, role) => {
-    try { await admin.command({ createUser: user, pwd, roles: [{ role, db: 'admin' }] }); }
-    catch (e) { if (e.code === 51003) await admin.command({ updateUser: user, pwd, roles: [{ role, db: 'admin' }] }); else throw e; }
-  };
-  await upsertRole('sl_app_role', [
-    ...APP_COLLS.map((c) => ({ resource: { db: DB, collection: c }, actions: ['find', 'insert', 'update', 'remove', 'createIndex', 'collStats', 'indexStats', 'listIndexes', 'changeStream'] })),
-    { resource: { db: DB, collection: 'audit_log' }, actions: ['find', 'insert', 'collStats'] },               // append only
-    { resource: { db: DB, collection: 'public_profiles' }, actions: ['find'] },
-    { resource: { db: DB, collection: '' }, actions: ['listCollections', 'dbStats'] },
-    { resource: { db: 'local', collection: 'oplog.rs' }, actions: ['find'] },
-    { resource: { cluster: true }, actions: ['serverStatus', 'replSetGetStatus'] },
-  ]);
-  await upsertRole('sl_reader_role', [{ resource: { db: DB, collection: 'public_profiles' }, actions: ['find'] }]);
-  await upsertRole('sl_auditor_role', [{ resource: { db: DB, collection: 'audit_log' }, actions: ['find'] }]);
-  await upsertUser('sl_app', PW.app, 'sl_app_role');
-  await upsertUser('sl_reader', PW.reader, 'sl_reader_role');
-  await upsertUser('sl_auditor', PW.auditor, 'sl_auditor_role');
-  log('custom roles and users ready (sl_app, sl_reader, sl_auditor)');
+async function connect() {
+  const c = new MongoClient(URI, { serverSelectionTimeoutMS: 20000, retryWrites: true, writeConcern: { w: 'majority' } });
+  try { await c.connect(); await c.db(DB).command({ ping: 1 }); }
+  catch (e) { console.error(`\n${explainConnectError(e)}\n`); process.exit(1); }
+  const hello = await c.db('admin').command({ hello: 1 });
+  if (!hello.setName) { console.error('\nThis server is not a replica set. Transactions and change streams need one. Atlas clusters (including the free M0) are replica sets, so use your Atlas URI.\n'); process.exit(1); }
+  log(`connected to replica set ${hello.setName}, database "${DB}"`);
+  return c;
 }
 
 // ---------------------------------------------------------------- 3. collections + validators
@@ -96,7 +69,7 @@ async function collections(db) {
   await mk('profiles', { validator: { $jsonSchema: profileSchema }, validationLevel: 'strict', validationAction: 'error' });
   for (const c of ['profile_history', 'skills', 'categories', 'skill_aliases', 'shortlists', 'counters']) await mk(c, {});
   await mk('lab_ledger', { validator: { $jsonSchema: { bsonType: 'object', required: ['label', 'balance'], properties: { balance: { ...num, minimum: 0 } } } } });
-  await mk('audit_log', { capped: true, size: 8 * 1024 * 1024, max: 20000 });          // fixed-size, insertion-ordered, cannot be edited
+  await mk('audit_log', { capped: true, size: 8 * 1024 * 1024, max: 20000 });          // fixed-size, insertion-ordered rolling log
   log('collections + $jsonSchema validators created');
 }
 
@@ -222,13 +195,14 @@ async function bulk(db, hash) {
   for (let g = 1; g <= 20; g++) users.push({ _id: new ObjectId(), email: `recruiter${g}@hiring.dev`, password_hash: hash, full_name: `Recruiter ${g}`, role: 'recruiter', created_at: new Date() });
   await db.collection('users').insertMany(users, { ordered: false });
 
-  let cid = 0, userBatch = [], profBatch = [];
+  let cid = 0, g = 0, batches = 0, userBatch = [], profBatch = [];
   const flush = async () => {
     if (!userBatch.length) return;
-    await Promise.all([db.collection('users').insertMany(userBatch, { ordered: false }), db.collection('profiles').insertMany(profBatch, { ordered: false })]);
-    userBatch = []; profBatch = [];
+    const [ub, pb] = [userBatch, profBatch]; userBatch = []; profBatch = [];
+    await retry('insert batch', () => Promise.all([db.collection('users').insertMany(ub, { ordered: false }), db.collection('profiles').insertMany(pb, { ordered: false })]));
+    batches++; if (batches % 5 === 0) log(`  ${Math.min(g, N).toLocaleString()} / ${N.toLocaleString()} students saved`);
   };
-  for (let g = 1; g <= N; g++) {
+  for (g = 1; g <= N; g++) {
     const first = FIRST[(g * 7 + Math.floor(g / 3)) % 40], last = LAST[(g * 11 + Math.floor(g / 5)) % 30];
     const fullName = `${first} ${last}`; const id = new ObjectId();
     userBatch.push({ _id: id, email: `student${g}@campus.dev`, password_hash: hash, full_name: fullName, role: 'student', created_at: new Date() });
@@ -253,7 +227,7 @@ async function bulk(db, hash) {
     if (g % 10 < 3) items.push({ item_id: new ObjectId(), kind: 'experience', title: ['Software Intern', 'Junior Developer', 'Research Assistant', 'Freelance Developer'][g % 4], organization: ['Northwind Labs', 'Acme Software', 'Blue Harbor', 'Orbit Systems', 'Pixel Foundry'][g % 5], start_date: '2025-06-01', end_date: '2025-09-01', details: 'Worked on real features with a small team.' });
     profBatch.push(profileDoc(id, fullName, { username: `${first.toLowerCase()}.${last.toLowerCase()}${g}`, headline: HEAD[g % 10], bio: 'Student who enjoys building real projects and learning in public.',
       university: uni, location: { city: CITY[g % 10], country: CTRY[g % 10] }, is_public: g % 20 !== 0, theme: THEMES[g % 10], skills: [...have.values()], projects, items }));
-    if (userBatch.length >= 4000) { await flush(); if (g % 20000 === 0) log(`  ${g.toLocaleString()} students loaded`); }
+    if (userBatch.length >= 500) await flush();
   }
   await flush();
   log(`bulk load finished: ${N.toLocaleString()} students, ${cid.toLocaleString()} skill claims in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
@@ -293,12 +267,19 @@ async function views(db) {
 }
 
 // ---------------------------------------------------------------- run
-const root = await bootstrap();
-const admin = root.db('admin');
-await roles(admin);
-if (reset) { await root.db(DB).dropDatabase(); log('database dropped'); }
+const COLLS = ['users', 'profiles', 'profile_history', 'skills', 'categories', 'skill_aliases', 'shortlists', 'lab_ledger', 'counters', 'audit_log'];
+const root = await connect();
 const db = root.db(DB);
-if ((await db.listCollections({ name: 'users' }).toArray()).length) { console.log('Database already exists. Run with --reset to rebuild it.'); await root.close(); process.exit(0); }
+if (reset) {
+  try { await db.dropCollection('public_profiles'); } catch { /* not there */ }
+  for (const c of COLLS) { try { await db.dropCollection(c); } catch { /* not there */ } }
+  log('old SkillLedger collections removed');
+}
+if ((await db.listCollections({ name: 'users' }).toArray()).length) {
+  console.log('SkillLedger is already loaded in this database. Run "npm run db:reset" to wipe and rebuild it.');
+  await root.close(); process.exit(0);
+}
+log(`loading ${N.toLocaleString()} students (change with --students 20000)`);
 const hash = await bcrypt.hash('demo1234', 10);
 await collections(db);
 await loadCatalogue(db);
@@ -307,5 +288,5 @@ await bulk(db, hash);
 await indexes(db);
 await views(db);
 const counts = { users: await db.collection('users').countDocuments(), profiles: await db.collection('profiles').estimatedDocumentCount() };
-log(`done: ${counts.users.toLocaleString()} users, ${counts.profiles.toLocaleString()} profiles`);
+log(`done: ${counts.users.toLocaleString()} users, ${counts.profiles.toLocaleString()} profiles. Next: npm start`);
 await root.close();

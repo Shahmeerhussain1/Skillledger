@@ -4,44 +4,47 @@ A student profile where every skill has **evidence, endorsements and a trust sco
 ("someone who can build a mobile app"). Students get a **PDF CV (6 templates)** and a **portfolio website (6 designs)**.
 The UI has **8 themes** and a quiet 3D form.
 
-Built for the **Advanced DBMS** course. Database: **MongoDB 9** (single-node replica set). Backend: Node + Express. Frontend: React + Three.js.
+Built for the **Advanced DBMS** course. Database: **MongoDB Atlas** (cloud). Backend: Node + Express. Frontend: React + Three.js.
 
 > This is the MongoDB rebuild of the original PostgreSQL version. Section 4 lists what changed and why.
+> **Nothing runs locally except the app.** The database lives in your Atlas cluster and you only need its connection string.
 
 ---
 
-## 1. Run it
+## 1. Run it (Atlas only, no local MongoDB)
 
-You need **MongoDB 7 or newer** (`mongod` on your PATH, or set `MONGOD_BIN`) and **Node 20+**.
-Docker alternative for step 1: run `mongod` in a container with the same flags that `scripts/db-start.js` prints.
+You need **Node 20+** and a free **MongoDB Atlas** account.
+
+**Step 1. Make the cluster.** In Atlas create a free **M0** cluster (any region). Atlas clusters are replica sets, which is what transactions and change streams need.
+**Step 2. Make a database user.** Atlas > *Database Access* > *Add New Database User* > password login > role **"Read and write to any database"**. Use a simple password (letters and numbers), or URL-encode special characters.
+**Step 3. Allow your computer.** Atlas > *Network Access* > *Add IP Address* > *Add Current IP Address* (for a class demo, "Allow access from anywhere" also works).
+**Step 4. Copy the URI.** Atlas > *Connect* > *Drivers* > copy the `mongodb+srv://...` string, put your password in it, and add `/skillledger` before the `?`.
+**Step 5. Put it in `.env`:**
 
 ```bash
-cd server && npm install
-
-# 1) Terminal A: start MongoDB as a replica set with authentication (keep it running)
-npm run db:start
-
-# 2) Terminal B: create roles, collections, validators, catalogue, demo accounts, 100,000 students, indexes, views (~20 s)
-npm run db:setup          # "npm run db:reset" wipes and rebuilds
-
-# 3) Frontend build (the API serves web/dist)
+cd server
+cp .env.example .env      # then open .env and paste your URI after MONGODB_URI=
+npm install
+npm run db:check          # tells you exactly what to fix if something is wrong
+npm run db:setup          # loads the data into the cloud (about 1 minute for 5,000 students)
 cd ../web && npm install && npm run build
-
-# 4) Start the API
 cd ../server && npm start # open http://localhost:7000
-npm test                  # 49 end-to-end checks
+npm test                  # 49 end-to-end checks (run "npm run db:reset" first if you ran it before)
 ```
 
 Hot reload for the UI: `npm start` in `server/` and `npm run dev` in `web/` (http://localhost:5173).
 
-**Why a replica set?** Multi-document transactions and change streams only exist on replica sets. A one-member set is enough.
+**Step 6 (optional). A read-only Atlas user.** For one extra security trial in the Lab: Atlas > *Database Access* > *Custom Roles* > add role `sl_reader_role` with action `find` on database `skillledger`, collection `public_profiles`; add a user with that role; put its URI in `.env` as `MONGODB_URI_READER=...`.
 
-| Variable | Default |
+| `.env` variable | Meaning |
 |---|---|
-| `MONGODB_URI` | `mongodb://sl_app:skillledger_app@127.0.0.1:27017/skillledger?authSource=admin&replicaSet=rs0&directConnection=true` (an Atlas URI works too) |
-| `SEED_STUDENTS` | `100000` (use `5000` for a quick setup) |
-| `MONGO_PORT` / `MONGOD_BIN` | `27017` / `mongod` |
-| `JWT_SECRET` | dev value, change for real use |
+| `MONGODB_URI` | your Atlas connection string (required) |
+| `JWT_SECRET` | any long text; signs login tokens |
+| `SEED_STUDENTS` | students created by `db:setup` (default 5,000). Or `npm run db:setup -- --students 20000` |
+| `MONGODB_URI_READER` | optional read-only user, see step 6 |
+
+**If something fails.** `npm run db:check` prints one line per test. The usual causes: your IP is not in Network Access, the password has a special character that is not URL-encoded, or the database user was not given read and write permission.
+**Free tier notes.** M0 stores 512 MB. 5,000 students use about 16 MB, so even 50,000 fit. Data loads over the internet, so 50,000 takes a few minutes; setup retries on network hiccups. `npm run db:reset` empties the SkillLedger collections and rebuilds them; it never touches other databases.
 
 ## 2. Demo accounts (password `demo1234`)
 
@@ -63,9 +66,9 @@ Hot reload for the UI: `npm start` in `server/` and `npm run dev` in `web/` (htt
 | Transactions / ACID | `session.withTransaction`, snapshot read concern, majority write concern | `src/db.js` (`withTxn`), **Lab → Transactions** |
 | Concurrency control | document-level locking, `WriteConflict`, optimistic `rev` field | `src/lib/profiles.js` (`mutateProfile`), **Lab → Locking** |
 | MVCC / isolation | snapshot transactions vs plain reads | **Lab → MVCC** |
-| Recovery | WiredTiger journal, checkpoints, oplog, `j: true`, kill -9 demo | **Lab → Recovery**, `db/demo/recovery.md`, `npm run demo:crash` |
-| Security | custom roles, three DB users, read-only **view**, ownership rules in the API | `scripts/setup.js` (`roles`, `views`), **Lab → Security** |
-| Triggers | **change streams** to a capped, append-only `audit_log`; service hooks recompute trust, embedding, snapshot | `src/audit.js`, `src/lib/profiles.js` |
+| Recovery | WiredTiger journal, checkpoints, oplog, `j: true` with `w: majority`, Atlas backups | **Lab → Recovery**, `db/demo/recovery.md` |
+| Security | read-only **view**, `$jsonSchema` validators, unique indexes, optional Atlas custom role, ownership rules in the API | `scripts/setup.js` (`views`), `src/routes/lab.js` (`/lab/security`), **Lab → Security** |
+| Triggers | **change streams** into a capped (fixed-size, rolling) `audit_log`; service hooks recompute trust, embedding, snapshot | `src/audit.js`, `src/lib/profiles.js` |
 | Temporal data | `profile_history` with `valid_from` / `valid_to` and a partial unique index | `src/lib/profiles.js`, **Dashboard → Time travel** |
 | AI search | 16-number vectors, multikey shortlist, cosine similarity in an aggregation pipeline | `src/routes/public.js` (`searchAi`) |
 | Aggregation | `$group`, `$unwind`, `$lookup` (join), `$bucket`-style histograms | `src/routes/admin.js`, `src/routes/public.js` |
@@ -82,14 +85,15 @@ Hot reload for the UI: `npm start` in `server/` and `npm run dev` in `web/` (htt
 | Custom SQL functions | JavaScript service + aggregation pipeline | Logic lives in the app, not the database |
 | `pgvector`-style SQL math | `$reduce` cosine in a pipeline (`$vectorSearch` is Atlas-only) | Scans the shortlisted profiles, no ANN index |
 | Table joins | embedding (most) and `$lookup` (shortlist) | Duplicated names (`full_name`, endorser name) must be kept in step |
-| `pg_stat_activity`, `pg_locks` | `explain`, `serverStatus` | Less lock detail is exposed |
+| `pg_stat_activity`, `pg_locks` | `explain`, `serverStatus` | Less lock detail is exposed; `serverStatus` may be hidden on the free tier |
+| Roles and GRANTs created by SQL | Atlas custom roles (made in the Atlas web page) | A script cannot create roles on Atlas; the audit log can only be made tamper-proof with such a role |
 
 ## 5. Folder map
 
 ```
 db/catalog.json          skills, categories, search words (loaded by setup)
 db/demo/recovery.md      crash and backup walkthrough
-server/scripts/          db-start.js, setup.js, smoke-test.js, crash-demo.js
+server/scripts/          check-db.js, setup.js, smoke-test.js
 server/src/              index.js, db.js, auth.js, audit.js, lib/, routes/
 web/                     React + Three.js frontend
 ```

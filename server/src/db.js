@@ -2,15 +2,22 @@
 import 'dotenv/config';
 import { MongoClient, ObjectId } from 'mongodb';
 
-export const DB_NAME = process.env.MONGO_DB || 'skillledger';
-export const URI = process.env.MONGODB_URI
-  || `mongodb://sl_app:skillledger_app@127.0.0.1:27017/${DB_NAME}?authSource=admin&replicaSet=rs0&directConnection=true`;
+// The database is a cloud MongoDB (Atlas). Nothing runs locally: put your connection string in server/.env as MONGODB_URI.
+export const URI = process.env.MONGODB_URI;
+if (!URI || !/^mongodb(\+srv)?:\/\//.test(URI)) {
+  console.error('\nMONGODB_URI is missing or not a MongoDB connection string.\n' +
+    'Copy server/.env.example to server/.env and paste your Atlas URI (mongodb+srv://user:password@cluster.xxxxx.mongodb.net/).\n');
+  process.exit(1);
+}
+const uriDb = (() => { try { return decodeURIComponent(new URL(URI.replace(/^mongodb(\+srv)?:/, 'http:')).pathname.slice(1)); } catch { return ''; } })();
+export const DB_NAME = process.env.MONGO_DB || uriDb || 'skillledger';
 
-export const client = new MongoClient(URI, { maxPoolSize: 30, retryWrites: true, writeConcern: { w: 'majority', journal: true } });
+export const client = new MongoClient(URI, { maxPoolSize: 20, retryWrites: true, serverSelectionTimeoutMS: 20000, writeConcern: { w: 'majority' } });
 let handles;
 export async function connect() {
   if (handles) return handles;
-  await client.connect();
+  try { await client.connect(); await client.db(DB_NAME).command({ ping: 1 }); }
+  catch (e) { throw new Error(explainConnectError(e)); }
   const db = client.db(DB_NAME);
   handles = {
     db, users: db.collection('users'), profiles: db.collection('profiles'), history: db.collection('profile_history'),
@@ -47,4 +54,13 @@ export function httpError(e) {
     case 13: case 8000: return { status: 403, message: 'The database refused this operation (not authorized).', code: 'unauthorized' };
     default: return { status: 500, message: 'Something went wrong on the server.', code: e.code };
   }
+}
+
+/** Turns the usual Atlas connection failures into a sentence that says what to fix. */
+export function explainConnectError(e) {
+  const m = String(e.message || e);
+  if (/bad auth|Authentication failed|AuthenticationFailed/i.test(m)) return 'Atlas refused the username or password in MONGODB_URI. Check Database Access in Atlas (special characters in the password must be URL-encoded).';
+  if (/ENOTFOUND|querySrv|ECONNREFUSED.*srv/i.test(m)) return 'The cluster address in MONGODB_URI could not be found. Copy the connection string again from Atlas (Connect > Drivers).';
+  if (/Server selection timed out|ReplicaSetNoPrimary|MongoServerSelectionError|ETIMEDOUT/i.test(m)) return 'Could not reach the cluster. In Atlas open Network Access and add your current IP address (or 0.0.0.0/0 for a course demo), then try again.';
+  return `Could not connect to MongoDB: ${m}`;
 }

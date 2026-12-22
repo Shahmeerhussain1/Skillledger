@@ -58,8 +58,8 @@ r.get('/lab/explain', wrap(async (req, res) => {
   const e = E[which] || E.profile;
   const withIndex = await measure(P, e.filter, e.projection, false);
   const withoutIndex = await measure(P, e.filter, e.projection, true);
-  const stats = await H().db.command({ collStats: 'profiles' });
-  const idx = (await P.indexes()).map((i) => ({ indexname: i.name, indexdef: JSON.stringify(i.key) + (i.unique ? ' unique' : '') + (i.partialFilterExpression ? ' partial' : ''), size: `${(stats.indexSizes[i.name] / 1048576).toFixed(1)} MB` }));
+  const stats = await H().db.command({ collStats: 'profiles' }).catch(() => ({ indexSizes: {} }));
+  const idx = (await P.indexes()).map((i) => ({ indexname: i.name, indexdef: JSON.stringify(i.key) + (i.unique ? ' unique' : '') + (i.partialFilterExpression ? ' partial' : ''), size: stats.indexSizes?.[i.name] != null ? `${(stats.indexSizes[i.name] / 1048576).toFixed(1)} MB` : 'n/a' }));
   const { filter, projection, ...pub } = e;
   res.json({ ...pub, sql: e.query, key: which, withIndex, withoutIndex, speedup: +(withoutIndex.executionMs / Math.max(withIndex.executionMs, 0.01)).toFixed(1),
              indexes: idx, tableSizes: { profiles: await P.estimatedDocumentCount(), users: await H().users.estimatedDocumentCount() } });
@@ -201,47 +201,63 @@ r.post('/lab/mvcc', wrap(async (_req, res) => {
 }));
 
 // ------------------------------------------------------------------ JOURNAL / OPLOG / DURABILITY
-const wtLog = async () => (await H().db.admin().command({ serverStatus: 1 })).wiredTiger?.log ?? {};
-const lastOp = async () => { const [o] = await client.db('local').collection('oplog.rs').find({}, { projection: { ts: 1, op: 1, ns: 1 } }).sort({ $natural: -1 }).limit(1).toArray(); return o; };
+// On Atlas, serverStatus and the local oplog may be restricted for your database user (always on the free tier).
+// The cluster time returned by every write is available everywhere, so that is what we show as the "log position".
+const wtLog = async () => (await H().db.admin().command({ serverStatus: 1 }).catch(() => null))?.wiredTiger?.log ?? null;
+const clusterTime = (t) => (t ? `${t.high ?? t.t}:${t.low ?? t.i}` : 'n/a');
 r.post('/lab/wal', wrap(async (_req, res) => {
-  const [b, ob] = [await wtLog(), await lastOp()];
-  await L().updateOne({ _id: 1 }, { $inc: { v: 1 } }, { writeConcern: { w: 'majority', j: true } });        // returns only after the journal is flushed to disk
-  const [a, oa] = [await wtLog(), await lastOp()];
+  const b = await wtLog();
+  const w = await L().updateOne({ _id: 1 }, { $inc: { v: 1 } }, { writeConcern: { w: 'majority', j: true } });        // returns only after the journal is flushed on a majority
+  const a = await wtLog();
+  const hello = await client.db('admin').command({ hello: 1 });
   const key = 'log bytes written';
-  const ss = await H().db.admin().command({ serverStatus: 1 });
-  const tsText = (o) => `${o.ts.high ?? o.ts.t}:${o.ts.low ?? o.ts.i}  (${o.op} on ${o.ns})`;
+  const ss = await H().db.admin().command({ serverStatus: 1 }).catch(() => null);
+  const pos = clusterTime(hello.$clusterTime?.clusterTime);
   const settings = [
-    { name: 'storage engine', setting: `${ss.storageEngine?.name} (persistent: ${ss.storageEngine?.persistent})` },
-    { name: 'replica set', setting: `${ss.repl?.setName} (the oplog is a second, replayable log)` },
-    { name: 'write concern used here', setting: '{ w: "majority", j: true }  (wait for journal flush)' },
+    { name: 'replica set', setting: `${hello.setName} with ${hello.hosts?.length ?? 1} members (every write is also copied to the others through the oplog)` },
+    { name: 'storage engine', setting: ss ? `${ss.storageEngine?.name} (persistent: ${ss.storageEngine?.persistent})` : 'WiredTiger (details hidden from this database user)' },
+    { name: 'write concern used here', setting: '{ w: "majority", j: true }  (a majority of members must flush their journal before MongoDB answers)' },
     { name: 'journal commit interval', setting: 'about 100 ms between group flushes; j: true forces one now' },
     { name: 'checkpoints', setting: 'WiredTiger writes a full checkpoint about every 60 seconds' },
-    { name: 'log bytes written (total)', setting: String(a[key] ?? 'n/a') },
+    { name: 'log bytes written (total)', setting: a ? String(a[key] ?? 'n/a') : 'not visible on this tier' },
   ];
-  res.json({ before: tsText(ob), after: tsText(oa), bytes: Math.max(0, (a[key] ?? 0) - (b[key] ?? 0)), settings });
+  res.json({ before: 'write acknowledged by a majority', after: `cluster time ${pos}`, bytes: a && b ? Math.max(0, (a[key] ?? 0) - (b[key] ?? 0)) : null, acknowledged: w.acknowledged, settings });
 }));
 
-// ------------------------------------------------------------------ SECURITY: real database users
-const asUser = (user, pwd) => { const u = new URL(URI); u.username = user; u.password = pwd; u.searchParams.set('authSource', 'admin'); return new MongoClient(u.toString(), { serverSelectionTimeoutMS: 4000 }); };
+// ------------------------------------------------------------------ SECURITY: what the DATABASE itself refuses
+// Atlas does not let an app script create custom roles (that is done in the Atlas web page), so these trials use the
+// connection you already have. Every refusal below comes from MongoDB, not from our Node code.
+// (Stopping someone from editing the audit log needs an Atlas custom role: capped collections alone do not forbid edits.)
+// Optional extra: put a read-only Atlas user in MONGODB_URI_READER to see a real role refusal as well.
 r.post('/lab/security', wrap(async (_req, res) => {
   const out = [];
-  const trial = async (title, who, pwd, cmd, why, shouldBlock, fn) => {
-    const c = asUser(who, pwd);
-    try { await c.connect(); const msg = await fn(c.db(DB_NAME)); out.push({ title, who, cmd, ok: !shouldBlock, blocked: false, msg: msg || 'Allowed.', why }); }
-    catch (e) { out.push({ title, who, cmd, ok: shouldBlock, blocked: true, msg: `${e.codeName || 'Error'} (code ${e.code}): ${e.message.slice(0, 110)}`, why }); }
-    finally { await c.close().catch(() => {}); }
+  const d = H().db;
+  const trial = async (title, who, cmd, why, shouldBlock, fn) => {
+    try { const msg = await fn(); out.push({ title, who, cmd, ok: !shouldBlock, blocked: false, msg: msg || 'Allowed.', why }); }
+    catch (e) { out.push({ title, who, cmd, ok: shouldBlock, blocked: true, msg: `${e.codeName || 'Error'} (code ${e.code}): ${String(e.message).slice(0, 110)}`, why }); }
   };
-  await trial('Read the public view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.findOne()', 'The reader role may only read the view, and the view hides private profiles and internal fields.', false,
-    async (d) => { const x = await d.collection('public_profiles').findOne(); return `Allowed. Fields returned: ${Object.keys(x).length}. "embedding" present? ${'embedding' in x}.`; });
-  await trial('Count private profiles through the view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.countDocuments({ is_public: false })', 'The view is defined with $match: { is_public: true }, so private rows simply do not exist for this user.', false,
-    async (d) => `Allowed, but the answer is ${await d.collection('public_profiles').countDocuments({ is_public: false })} private profiles.`);
-  await trial('Read the real profiles collection', 'sl_reader', 'skillledger_reader', 'db.profiles.findOne()', 'The role has no privilege on the base collection.', true, (d) => d.collection('profiles').findOne());
-  await trial('Write through the view', 'sl_reader', 'skillledger_reader', 'db.public_profiles.insertOne({ ... })', 'Views are read-only.', true, (d) => d.collection('public_profiles').insertOne({ x: 1 }));
-  await trial('Read the audit log', 'sl_auditor', 'skillledger_auditor', 'db.audit_log.find().limit(1)', 'The auditor role has the find privilege on audit_log only.', false,
-    async (d) => `Allowed. ${(await d.collection('audit_log').find().limit(3).toArray()).length} newest rows read.`);
-  await trial('Edit the audit log', 'sl_auditor', 'skillledger_auditor', 'db.audit_log.updateOne(...)', 'No update privilege, and a capped collection also refuses growing or deleting documents.', true, (d) => d.collection('audit_log').updateOne({}, { $set: { actor: 'x' } }));
-  await trial('Read user accounts', 'sl_auditor', 'skillledger_auditor', 'db.users.findOne()', 'Password hashes live in users; the auditor role cannot see them.', true, (d) => d.collection('users').findOne());
-  await trial('Delete audit rows as the app', 'sl_app', 'skillledger_app', 'db.audit_log.deleteMany({})', 'Even the application user can only find and insert on audit_log: it is append-only.', true, (d) => d.collection('audit_log').deleteMany({}));
+  await trial('Read the public view', 'app user', 'db.public_profiles.findOne()', 'The view is defined with $match and $project, so it hides private profiles and internal fields such as the AI fingerprint.', false,
+    async () => { const x = await d.collection('public_profiles').findOne(); return `Allowed. Fields returned: ${Object.keys(x).length}. "embedding" present? ${'embedding' in x}.`; });
+  await trial('Count private profiles through the view', 'app user', 'db.public_profiles.countDocuments({ is_public: false })', 'The view starts with $match: { is_public: true }, so private rows do not exist when you read through it.', false,
+    async () => `Allowed, but the answer is ${await d.collection('public_profiles').countDocuments({ is_public: false })} private profiles.`);
+  await trial('Write through the view', 'app user', 'db.public_profiles.insertOne({ ... })', 'Views are read-only.', true, () => d.collection('public_profiles').insertOne({ x: 1 }));
+  await trial('Save a skill at level 9', 'app user', 'db.profiles.insertOne({ skills: [{ level: 9 }] ... })', 'The $jsonSchema validator says level must be 1 to 5, so the database rejects the document before it is stored.', true,
+    () => d.collection('profiles').insertOne({ username: 'lab.invalid', full_name: 'Lab', is_public: true, rev: 1, projects: [], items: [],
+      skills: [{ claim_id: 'x', skill_id: 1, skill: 'x', category_id: 1, level: 9, trust: 0, evidence: [], endorsements: [] }] }));
+  await trial('Register an email that already exists', 'app user', 'db.users.insertOne({ email: "student@skillledger.dev" ... })', 'A unique index on email makes duplicates impossible, even if two requests race.', true,
+    () => d.collection('users').insertOne({ email: 'student@skillledger.dev', password_hash: 'x', full_name: 'Copy', role: 'student' }));
+  await trial('Save a negative bank balance', 'app user', 'db.lab_ledger.updateOne({ _id: 2 }, { $set: { balance: -5 } })', 'The ledger validator says balance must be 0 or more, so the database refuses it.', true,
+    () => L().updateOne({ _id: 2 }, { $set: { balance: -5 } }));
+  await trial('Create a user with role "superadmin"', 'app user', 'db.users.insertOne({ role: "superadmin" ... })', 'The users validator only allows the roles student, endorser, recruiter and admin.', true,
+    () => d.collection('users').insertOne({ email: 'lab.invalid@x.dev', password_hash: 'x', full_name: 'Lab', role: 'superadmin' }));
+  if (process.env.MONGODB_URI_READER) {
+    const rc = new MongoClient(process.env.MONGODB_URI_READER, { serverSelectionTimeoutMS: 6000 });
+    await trial('Read the real profiles collection', 'read-only Atlas user', 'db.profiles.findOne()', 'This Atlas user only has the read privilege on the view, so the base collection is refused.', true, async () => { await rc.connect(); return rc.db(DB_NAME).collection('profiles').findOne(); });
+    await rc.close().catch(() => {});
+  } else {
+    out.push({ title: 'Read the real profiles collection as a limited user', who: 'optional', cmd: 'db.profiles.findOne()', ok: true, blocked: false, skipped: true,
+      msg: 'Skipped. Create a read-only user in Atlas (README, step 6) and put its URI in MONGODB_URI_READER to run this trial.', why: 'Custom roles are created in the Atlas web page, not by a script.' });
+  }
   res.json(out);
 }));
 

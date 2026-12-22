@@ -12,7 +12,7 @@ const DEMOS = [
   { email: 'admin@skillledger.dev', name: 'Administrator', sub: 'Platform statistics and the audit trail' },
 ];
 const IDEAS = [
-  ['Proof, not claims', 'Every skill carries evidence and endorsements. Its trust score is computed by the database itself, so it cannot be edited by anyone.'],
+  ['Proof, not claims', 'Every skill carries evidence and endorsements. Its trust score is calculated by the server inside the same transaction as the change, so nobody can type their own number.'],
   ['Search by meaning', 'Ask for "someone who can ship a mobile app". Profiles are matched on what they are good at, ranked in milliseconds across one hundred thousand students.'],
   ['A profile with memory', 'Every change is kept as a dated version. Scrub back to any moment, compare, and restore.'],
   ['CVs and portfolio sites', 'One source of truth becomes six CV templates and six portfolio designs, each with its own 3D hero.'],

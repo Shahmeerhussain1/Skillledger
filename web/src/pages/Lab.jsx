@@ -121,14 +121,14 @@ function WalLab() {
   const { busy, out, run } = useRun(() => api('/lab/wal', { method: 'POST' }));
   return (
     <>
-      <Concept><b>Recovery &amp; durability (WAL).</b> A write with <code>j: true</code> only returns after WiredTiger has flushed its <b>journal</b> (the write-ahead log) to disk. After a crash MongoDB replays the journal from the last checkpoint; the replica set also keeps an <b>oplog</b>. We measure how many journal bytes one tiny update adds.</Concept>
+      <Concept><b>Recovery &amp; durability (WAL).</b> A write with <code>j: true</code> only returns after WiredTiger has flushed its <b>journal</b> (the write-ahead log) to disk. After a crash MongoDB replays the journal from the last checkpoint; the replica set also keeps an <b>oplog</b>. We write one tiny update and show the cluster time it was acknowledged at. When your Atlas user may read server statistics, we also show how many journal bytes it added.</Concept>
       <button className="btn" disabled={busy} onClick={() => run()}>{busy ? 'Measuring…' : 'Write one update and read the log'}</button>
       {out && (
         <div className="card" style={{ marginTop: 16 }}>
-          <div className="grid g3"><div className="acct"><span className="muted small">Oplog before</span><b style={{ fontSize: '1.1rem' }}>{out.before}</b></div><div className="acct"><span className="muted small">Oplog after</span><b style={{ fontSize: '1.1rem' }}>{out.after}</b></div><div className="acct"><span className="muted small">Journal written</span><b>{out.bytes} bytes</b></div></div>
+          <div className="grid g3"><div className="acct"><span className="muted small">Before</span><b style={{ fontSize: '1.1rem' }}>{out.before}</b></div><div className="acct"><span className="muted small">After</span><b style={{ fontSize: '1.1rem' }}>{out.after}</b></div><div className="acct"><span className="muted small">Journal written</span><b>{out.bytes == null ? 'hidden on this tier' : `${out.bytes} bytes`}</b></div></div>
           <h3 style={{ marginTop: 16 }}>Durability facts of this server</h3>
           <table className="table"><tbody>{out.settings.map((s) => <tr key={s.name}><td><code>{s.name}</code></td><td>{s.setting}</td></tr>)}</tbody></table>
-          <p className="muted small">For the live crash demo (kill -9 mongod, restart, data survives) and backups with mongodump see <code>db/demo/recovery.md</code>.</p></div>
+          <p className="muted small">Atlas also takes backups for you and replays the oplog to restore to a point in time. Notes in <code>db/demo/recovery.md</code>.</p></div>
       )}
     </>
   );
@@ -155,8 +155,8 @@ function RbacLab() {
   ];
   return (
     <>
-      <Concept><b>Security in two layers.</b> MongoDB has no row-level security, so we split the job. <b>The database</b> enforces real users with custom roles, read-only views and schema validators (button below). <b>The API</b> enforces "who owns this document" using the signed login token (second panel). Logged in as <b>{user.role}</b>.</Concept>
-      <button className="btn" disabled={db.busy} onClick={() => db.run()}>{db.busy ? 'Connecting as three database users…' : 'Test the database users and roles'}</button>
+      <Concept><b>Security in two layers.</b> MongoDB has no row-level security, so we split the job. <b>The database</b> enforces read-only views, schema validators, unique indexes and a capped audit log (button below). <b>The API</b> enforces "who owns this document" using the signed login token (second panel). Logged in as <b>{user.role}</b>.</Concept>
+      <button className="btn" disabled={db.busy} onClick={() => db.run()}>{db.busy ? 'Running the trials…' : 'Run the database-level trials'}</button>
       <div className="grid g2" style={{ marginTop: 16 }}>
         {db.out?.map((l, i) => <motion.div key={i} className="card" initial={{ opacity: 0, y: 16 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: i * 0.06 }}>
           <b>{l.title}</b> <span className="label">{l.who}</span><Code>{l.cmd}</Code>

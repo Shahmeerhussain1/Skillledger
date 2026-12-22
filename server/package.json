@@ -7,11 +7,10 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
+    "db:check": "node scripts/check-db.js",
     "db:setup": "node scripts/setup.js",
     "db:reset": "node scripts/setup.js --reset",
-    "test": "node scripts/smoke-test.js",
-    "db:start": "node scripts/db-start.js",
-    "demo:crash": "node scripts/crash-demo.js"
+    "test": "node scripts/smoke-test.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

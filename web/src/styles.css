@@ -23,15 +23,6 @@ code { font: 12.5px var(--font-mono), monospace; background: rgba(var(--fg-rgb),
 .bg-gradient { position: fixed; inset: 0; z-index: -3; background: radial-gradient(1100px 700px at 85% -10%, rgba(var(--primary-rgb), .10), transparent 60%), radial-gradient(900px 600px at -10% 110%, rgba(var(--primary-rgb), .06), transparent 60%), var(--bg); transition: background .7s; }
 .scene3d { position: fixed; inset: 0; z-index: -2; pointer-events: none; opacity: .6; animation: fadein 2s both; transition: opacity 1s; } .app:not([data-home]) .scene3d { opacity: .22; } @keyframes fadein { from { opacity: 0; } }
 
-/* custom cursor (desktop only) */
-.cur-dot, .cur-ring { position: fixed; top: 0; left: 0; pointer-events: none; z-index: 300; display: none; opacity: 0; transition: opacity .6s; }
-html.has-cursor .cur-dot, html.has-cursor .cur-ring { display: block; }
-html.has-cursor body, html.has-cursor a, html.has-cursor button, html.has-cursor label { cursor: none; }
-html.has-cursor input, html.has-cursor textarea, html.has-cursor select { cursor: text; }
-.cur-dot::after { content: ''; display: block; width: 6px; height: 6px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--accent); }
-.cur-ring::after { content: ''; display: block; width: 36px; height: 36px; margin: -18px 0 0 -18px; border-radius: 50%; border: 1px solid var(--line-strong); transition: width .35s var(--ease), height .35s var(--ease), margin .35s var(--ease), background .35s, border-color .35s; }
-.cur-ring.hot::after { width: 64px; height: 64px; margin: -32px 0 0 -32px; background: rgba(var(--primary-rgb), .12); border-color: var(--accent); }
-
 /* ---------- buttons ---------- */
 .btn { position: relative; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 1px solid var(--text); background: var(--text); color: var(--bg); padding: 14px 28px; border-radius: 999px; font: 500 13px var(--font-body), sans-serif; letter-spacing: .02em; overflow: hidden; isolation: isolate; transition: color .5s var(--ease), border-color .5s var(--ease), transform .5s var(--ease); }
 .btn::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--accent); transform: translateY(101%); border-radius: 50% 50% 0 0 / 100% 100% 0 0; transition: transform .6s var(--ease), border-radius .6s var(--ease); }

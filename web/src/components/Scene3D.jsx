@@ -1,5 +1,5 @@
 // Quiet 3D backdrop: one large wireframe form in the theme's accent colour, a sparse dust field, slow parallax.
-import { useMemo, useRef } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useApp } from '../state.jsx';
@@ -64,10 +64,12 @@ function Rig({ children }) {
 
 export default function Scene3D() {
   const { theme, sceneOn } = useApp();
+  const [gen, setGen] = useState(0);   // bumping this rebuilds the canvas after the browser drops the WebGL context
   if (!sceneOn) return null;
   return (
     <div className="scene3d" aria-hidden="true">
-      <Canvas key={theme.id} camera={{ position: [0, 0, 8], fov: 45 }} dpr={[1, 1.5]} gl={{ alpha: true, antialias: true }}>
+      <Canvas key={`${theme.id}-${gen}`} camera={{ position: [0, 0, 8], fov: 45 }} dpr={[1, 1.25]} gl={{ alpha: true, antialias: false, powerPreference: 'low-power' }}
+        onCreated={({ gl }) => { const el = gl.domElement; el.addEventListener('webglcontextlost', (e) => { e.preventDefault(); setTimeout(() => setGen((g) => g + 1), 400); }, { once: true }); }}>
         <Dust color={theme.c.text} />
         <Rig><Form shape={theme.shape} color={theme.c.accent} color2={theme.c.accent2} dark={theme.dark} /></Rig>
       </Canvas>

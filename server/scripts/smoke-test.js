@@ -94,7 +94,7 @@ ok(au.status === 200 && au.json.length > 0, 'audit log is readable by admin');
 
 console.log('\nADBMS Lab');
 const ex = await call('GET', '/lab/explain?exp=profile', null, student);
-ok(ex.status === 200 && ex.json.speedup > 5, `EXPLAIN profile: ${ex.json.withoutIndex?.executionMs}ms without index vs ${ex.json.withIndex?.executionMs}ms with (x${ex.json.speedup})`);
+ok(ex.status === 200 && ex.json.withIndex.docsExamined === 1 && ex.json.withoutIndex.docsExamined > 1000 && ex.json.speedup > 1.5, `EXPLAIN profile: ${ex.json.withoutIndex?.executionMs}ms without index vs ${ex.json.withIndex?.executionMs}ms with (x${ex.json.speedup})`);
 for (const k of ['skill', 'name']) { const e = await call('GET', `/lab/explain?exp=${k}`, null, student); ok(e.status === 200 && e.json.speedup > 2, `EXPLAIN ${k}: x${e.json.speedup} (${e.json.withIndex.docsExamined} docs examined with index vs ${e.json.withoutIndex.docsExamined} without)`); }
 const tx = await call('POST', '/lab/transaction', { mode: 'naive', crash: true, amount: 200 }, student);
 ok(tx.json.consistent === false && tx.json.totalAfter === 1300, 'without a transaction a crash LOSES money (1500 -> 1300)');
@@ -107,9 +107,9 @@ ok(lk.status === 200 && lk.json.results.length === 5 && lk.json.results.every((x
 const mv = await call('POST', '/lab/mvcc', {}, student);
 ok(mv.status === 200 && /500/.test(mv.json['SNAPSHOT (inside a transaction)'][3].result) && /600/.test(mv.json['PLAIN READS (no transaction)'][3].result), 'a snapshot keeps the old value, plain reads see the new one');
 const wal = await call('POST', '/lab/wal', {}, student);
-ok(wal.status === 200 && wal.json.bytes > 0, `a journaled write added ${wal.json.bytes} bytes to the WiredTiger log`);
+ok(wal.status === 200 && wal.json.acknowledged && (wal.json.bytes === null || wal.json.bytes > 0), `a journaled majority write was acknowledged (${wal.json.bytes === null ? 'journal bytes hidden on this tier' : wal.json.bytes + ' journal bytes'})`);
 const sec = await call('POST', '/lab/security', {}, student);
-ok(sec.status === 200 && sec.json.length === 8 && sec.json.every((x) => x.ok), `database users and roles behave as designed (${sec.json.filter((x) => x.blocked).length} operations refused by MongoDB itself)`, JSON.stringify(sec.json.filter((x) => !x.ok)));
+ok(sec.status === 200 && sec.json.length === 8 && sec.json.every((x) => x.ok), `database-level rules behave as designed (${sec.json.filter((x) => x.blocked).length} operations refused by MongoDB itself)`, JSON.stringify(sec.json.filter((x) => !x.ok)));
 await call('POST', '/lab/reset', {}, student);
 
 console.log('\nConcurrency');

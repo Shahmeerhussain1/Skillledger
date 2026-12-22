@@ -1,14 +1,12 @@
-# Recovery and durability demo (about 2 minutes)
+# Recovery and durability (Atlas edition)
 
-MongoDB (WiredTiger) protects committed data with a **journal** (a write-ahead log), regular **checkpoints**, and, on a replica set, an **oplog**.
+MongoDB (WiredTiger) protects committed data with a **journal** (a write-ahead log), regular **checkpoints**, and, on a replica set, an **oplog** that every member replays.
 
-1. Make sure `npm run db:start` is running in another terminal.
-2. `cd server && npm run demo:crash`
-   It writes 500 documents with `{ w: 1, j: true }`. `j: true` means "do not answer until the journal is flushed to disk".
-3. Kill the server the rude way: `kill -9 $(pgrep -x mongod)` (no clean shutdown, no final checkpoint).
-4. `npm run db:start` again. The log shows `Starting recovery oplog application at the stable timestamp`.
-5. `node scripts/crash-demo.js check` -> `500 of 500 demo documents survived.`
+**In the Lab (Recovery tab)** one update is written with `{ w: "majority", j: true }`: MongoDB answers only after a majority of members flushed their journal. The page shows the cluster time of that write and, if your Atlas user may read `serverStatus`, the journal bytes added.
 
-Recorded run on the build machine: 500 of 500 survived, recovery applied the journal tail in milliseconds.
+**What Atlas does for you**
+- Every cluster has 3 members. If the primary dies, another is elected in seconds and committed writes survive because they were on a majority.
+- Backups: paid tiers have continuous cloud backup with point-in-time restore. The free M0 can be backed up manually with `mongodump` (MongoDB Database Tools):
+  `mongodump --uri="<your MONGODB_URI>" --out=backup/`   and restore with   `mongorestore --uri="<uri>" backup/`
 
-Backups: `mongodump --uri="..." --out=backup/` and `mongorestore backup/` (part of MongoDB Database Tools, installed separately).
+**Local crash experiment (done during development, not needed for Atlas):** on a laptop mongod, writing 500 documents with `j: true`, then `kill -9`, then restarting kept 500 of 500; the log showed the oplog being applied from the last stable checkpoint.
